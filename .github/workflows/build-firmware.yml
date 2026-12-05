@@ -120,23 +120,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Cache SDCC 4.0.0
+        uses: actions/cache@v4
+        with:
+          path: ~/sdcc-4.0.0
+          key: sdcc-4.0.0-${{ runner.os }}-amd64
+
       - name: Install SDCC 4.0.0 (official amd64 build)
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update
-          # 4.0.0 官方二进制依赖较老的运行库；缺了只影响 sdcdb 之类的交互工具，
-          # sdcc / sdas8051 / packihx / sdcpp 仍可用，所以不因安装失败中断。
-          sudo apt-get install -y --no-install-recommends libncurses5 libtinfo5 || \
-            echo "legacy ncurses not available, continuing"
-          curl -fsSL -o /tmp/sdcc-4.0.0.tar.bz2 \
-            "https://downloads.sourceforge.net/project/sdcc/sdcc-linux-amd64/4.0.0/sdcc-4.0.0-amd64-unknown-linux2.5.tar.bz2"
-          sudo rm -rf /opt/sdcc-4.0.0
-          sudo mkdir -p /opt/sdcc-4.0.0
-          # 不假设压缩包内部层级，解完再定位 bin 目录。
-          sudo tar xjf /tmp/sdcc-4.0.0.tar.bz2 -C /opt/sdcc-4.0.0
-          sdcc_bin=$(dirname "$(sudo find /opt/sdcc-4.0.0 -type f -name sdcc -path '*/bin/*' | head -1)")
-          echo "found SDCC bin dir: $sdcc_bin"
+          dest="$HOME/sdcc-4.0.0"
+          if [ -n "$(find "$dest" -type f -name sdcc -path '*/bin/*' 2>/dev/null | head -1)" ]; then
+            echo "restored SDCC 4.0.0 from cache"
+          else
+            mkdir -p "$dest"
+            # SourceForge 的镜像会先回一个跳转页，必须 -L；该镜像偶发很慢，
+            # 所以给足重试和超时，并把结果放进 cache，后续 run 直接命中。
+            curl -fL --retry 5 --retry-delay 10 --max-time 900 \
+              -o /tmp/sdcc-4.0.0.tar.bz2 \
+              "https://downloads.sourceforge.net/project/sdcc/sdcc-linux-amd64/4.0.0/sdcc-4.0.0-amd64-unknown-linux2.5.tar.bz2"
+            # 不假设压缩包内部层级，解完再定位 bin 目录。
+            tar xjf /tmp/sdcc-4.0.0.tar.bz2 -C "$dest"
+          fi
+          sdcc_bin=$(dirname "$(find "$dest" -type f -name sdcc -path '*/bin/*' | head -1)")
+          echo "SDCC bin dir: $sdcc_bin"
           echo "$sdcc_bin" >> "$GITHUB_PATH"
           "$sdcc_bin/sdcc" -v 2>&1 | head -3
           "$sdcc_bin/sdcc" -v 2>&1 | grep -q '4\.0\.0' || {
@@ -185,7 +193,9 @@ jobs:
       - name: Diff the two toolchains
         shell: bash
         run: |
-          set -uo pipefail
+          # 注意：Actions 默认给 bash 加了 -e；cmp 在两文件不同时返回 1，
+          # 这里必须显式关掉 -e，否则会被当成致命错误静默中止。
+          set +e -uo pipefail
           cd "$GITHUB_WORKSPACE"
           {
             echo "## SDCC 4.0.0 vs distro SDCC"
@@ -210,7 +220,7 @@ jobs:
               changed="0 (identical)"
             else
               different=$((different + 1))
-              changed=$(cmp -l "$base" "$new" 2>/dev/null | wc -l)
+              changed=$(cmp -l "$base" "$new" 2>/dev/null | wc -l || true)
             fi
             printf '| `%s` | %s | %s | %+d | %s |\n' \
               "$name" "$bs" "$ns" "$((ns - bs))" "$changed" >> "$GITHUB_STEP_SUMMARY"
