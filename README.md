@@ -20,6 +20,7 @@
 | 接线、芯片和屏幕 | [本机硬件分析](VUSION_22_GU440_硬件分析.md) · [交互追线图](分析图/RFRTx023J_焊盘与排线追线.html) |
 | 编译、烧录、传图和 OTA | [固件与工具使用指南](firmware/image-update/README.md) |
 | 待机、两种传图方式和刷屏能耗 | [功耗实测及波形](firmware/image-update/功耗实测/2026-11-23/无线推图与NFC功耗.md) · [原始采样与统计口径](docs/measurement-data.md) |
+| NFC 读写正常，但屏幕不刷新 | [故障记录与排查](docs/troubleshooting.md#nfc-读写正常屏幕不刷新) |
 | 从点灯到无线升级的研究过程 | [研究时间线](docs/research-timeline.md) · [中文视频脚本](docs/video-script.zh-CN.md) |
 | 器件手册和公开参考 | [参考资料](docs/reference-sources.md) |
 

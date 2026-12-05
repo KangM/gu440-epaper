@@ -56,3 +56,5 @@ py .\host\provision_ota.py $sourceHex --key-out $otaKey --wired-hex $wiredHex
 ```
 
 [验证过的 OTA 安装与自动回退](功耗实测/2026-11-23/监听与OTA实测.md) · [功耗与操作波形](功耗实测/2026-11-23/无线推图与NFC功耗.md)
+
+遇到 App 已确认写入、屏幕仍停在旧图时，先参考 [供电排障实录](../../docs/troubleshooting.md#nfc-读写正常屏幕不刷新)。
