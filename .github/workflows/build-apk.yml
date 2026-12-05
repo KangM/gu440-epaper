@@ -3,6 +3,11 @@ name: build-apk
 on:
   push:
     branches: [ main ]
+    # 只在 Android 源码或本工作流本身变动时构建；path 过滤不作用于 tag 推送，
+    # 因此 v* tag 仍会正常触发并发布 Release。
+    paths:
+      - 'firmware/image-update/android/**'
+      - '.github/workflows/build-apk.yml'
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:

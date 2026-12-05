@@ -1,0 +1,208 @@
+name: build-firmware
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'fw-v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # CC2510 价签固件 + NFC 台架固件：SDCC(mcs51) + Python3。
+  # 每个变体跑在独立 build 目录，互不覆盖；verify_hex.py 会校验收敛后的
+  # 中断转发向量、镜像边界和 0x5FF0 处对齐的 flash 触发指令。
+  cc2510:
+    name: CC2510 firmware (SDCC)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SDCC
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sdcc python3 make
+          sdcc -v 2>&1 | head -3
+          echo "---"
+          dpkg-query -W -f='installed sdcc: ${Version}\n' sdcc
+
+      - name: Build all CC2510 variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/firmware-out"
+          mkdir -p "$out"
+          cd firmware/image-update/cc2510
+
+          build() {
+            local label="$1" dir="$2"
+            shift 2
+            echo "::group::cc2510 $label  (make $*)"
+            make $*
+            test -f "$dir/receiver.hex" || { echo "::error::missing $dir/receiver.hex"; return 1; }
+            cp "$dir/receiver.hex" "$out/gu440-$label.hex"
+            echo "::endgroup::"
+          }
+
+          # 与 firmware/image-update/README.md 的构建表一致
+          build radio              build
+          build nfc                build-nfc                    NFC=1
+          build lowpower-5000      build-nfc-lowpower-5000ms     NFC=1 LOWPOWER=1
+          build lowpower-800       build-nfc-lowpower-800ms      NFC=1 LOWPOWER=1 SLEEP_MS=800
+          build lowpower-1600      build-nfc-lowpower-1600ms     NFC=1 LOWPOWER=1 SLEEP_MS=1600
+          build lowpower-fd        build-nfc-lowpower-5000ms-fd  NFC=1 LOWPOWER=1 FD_WAKE=1
+          build capture            build-nfc-capture             NFC=1 RF_CAPTURE=1
+          build lowpower-ota       build-nfc-lowpower-5000ms-ota NFC=1 LOWPOWER=1 OTA=1
+
+      - name: Build NFC bench firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/firmware-out"
+          cd firmware/image-update/nfc
+          make
+          test -f build/nfc-bench.hex
+          cp build/nfc-bench.hex "$out/gu440-nfc-bench.hex"
+
+      - name: Summarise artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/firmware-out"
+          {
+            echo "## CC2510 firmware"
+            echo
+            echo "| file | bytes | sha256 |"
+            echo "| --- | --- | --- |"
+            for f in *.hex; do
+              echo "| \`$f\` | $(stat -c%s "$f") | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          sha256sum *.hex | tee SHA256SUMS
+
+      - name: Upload CC2510 hex files
+        uses: actions/upload-artifact@v4
+        with:
+          name: gu440-cc2510-hex
+          path: firmware-out/*.hex
+          if-no-files-found: error
+          retention-days: 90
+
+  # nRF51822 发送端：裸机 Cortex-M0，arm-none-eabi-gcc + 自定义 linker script。
+  nrf51822:
+    name: nRF51822 sender (arm-none-eabi)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi make
+          arm-none-eabi-gcc --version | head -1
+          dpkg-query -W -f='installed gcc-arm-none-eabi: ${Version}\n' gcc-arm-none-eabi
+
+      - name: Build sender firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/firmware-out"
+          mkdir -p "$out"
+
+          echo "::group::image-update sender"
+          make -C firmware/image-update/nrf51822
+          cp firmware/image-update/nrf51822/sender.hex "$out/gu440-sender.hex"
+          echo "::endgroup::"
+
+          echo "::group::rf-link-test sender"
+          make -C firmware/rf-link-test/nrf51822
+          cp firmware/rf-link-test/nrf51822/sender.hex "$out/gu440-rflink-sender.hex"
+          echo "::endgroup::"
+
+          arm-none-eabi-size firmware/image-update/nrf51822/sender.elf
+          arm-none-eabi-size firmware/rf-link-test/nrf51822/sender.elf
+          sha256sum "$out"/*.hex | tee "$out/SHA256SUMS"
+
+      - name: Upload nRF51822 hex files
+        uses: actions/upload-artifact@v4
+        with:
+          name: gu440-nrf51822-hex
+          path: firmware-out/*.hex
+          if-no-files-found: error
+          retention-days: 90
+
+  # ESP32-C3 实验用 CC2510 串口烧录桥：PlatformIO + Arduino，锁 espressif32 6.9.0。
+  c3-bridge:
+    name: ESP32-C3 bridge (PlatformIO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('tools/esp32-c3-bridge/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install platformio
+          pio --version
+
+      - name: Build bridge firmware
+        working-directory: tools/esp32-c3-bridge
+        run: |
+          pio run
+          ls -l .pio/build/esp32-c3-devkitm-1/
+          sha256sum .pio/build/esp32-c3-devkitm-1/firmware.bin | tee .pio/build/esp32-c3-devkitm-1/SHA256SUMS
+
+      - name: Upload bridge firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: gu440-c3-bridge
+          path: |
+            tools/esp32-c3-bridge/.pio/build/esp32-c3-devkitm-1/firmware.bin
+            tools/esp32-c3-bridge/.pio/build/esp32-c3-devkitm-1/firmware.elf
+            tools/esp32-c3-bridge/.pio/build/esp32-c3-devkitm-1/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+
+  # 打 fw-v* tag 时，把三个 job 的产物合并到同一个 Release。
+  release:
+    name: Attach firmware to release
+    if: startsWith(github.ref, 'refs/tags/fw-v')
+    needs: [ cc2510, nrf51822, c3-bridge ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
