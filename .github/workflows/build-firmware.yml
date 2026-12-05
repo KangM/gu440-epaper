@@ -14,12 +14,26 @@ concurrency:
   group: build-firmware-${{ github.ref }}
   cancel-in-progress: true
 
+# 所有 CC2510 变体共用同一份清单。每行三段，用 | 分隔：
+#   标签（决定产出文件名 gu440-<label>.hex）| 变体的 build 目录 | make 参数
+# build 目录由 Makefile 里的 NFC/LOWPOWER/SLEEP_MS/FD_WAKE/RF_CAPTURE/OTA 拼出，
+# 这里写死是为了在产物缺失时能直接报出是哪个目录不对。
+env:
+  CC2510_VARIANTS: |
+    radio|build|
+    nfc|build-nfc|NFC=1
+    lowpower-800|build-nfc-lowpower-800ms|NFC=1 LOWPOWER=1 SLEEP_MS=800
+    lowpower-1600|build-nfc-lowpower-1600ms|NFC=1 LOWPOWER=1 SLEEP_MS=1600
+    lowpower-5000|build-nfc-lowpower-5000ms|NFC=1 LOWPOWER=1
+    lowpower-fd|build-nfc-lowpower-5000ms-fd|NFC=1 LOWPOWER=1 FD_WAKE=1
+    capture|build-nfc-capture|NFC=1 RF_CAPTURE=1
+    lowpower-ota|build-nfc-lowpower-5000ms-ota|NFC=1 LOWPOWER=1 OTA=1
+
 jobs:
-  # CC2510 价签固件 + NFC 台架固件：SDCC(mcs51) + Python3。
-  # 每个变体跑在独立 build 目录，互不覆盖；verify_hex.py 会校验收敛后的
-  # 中断转发向量、镜像边界和 0x5FF0 处对齐的 flash 触发指令。
+  # 主线构建：用发行版自带 SDCC（当前 Ubuntu 是 4.5.0），装包快，
+  # 用来拦住源码层面的语法、链接和镜像边界错误。
   cc2510:
-    name: CC2510 firmware (SDCC)
+    name: CC2510 firmware (distro SDCC)
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -32,8 +46,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends sdcc python3 make
           sdcc -v 2>&1 | head -3
-          echo "---"
-          dpkg-query -W -f='installed sdcc: ${Version}\n' sdcc
+          dpkg-query -W -f='distro sdcc: ${Version}\n' sdcc
 
       - name: Build all CC2510 variants
         shell: bash
@@ -43,25 +56,23 @@ jobs:
           mkdir -p "$out"
           cd firmware/image-update/cc2510
 
-          build() {
-            local label="$1" dir="$2"
-            shift 2
-            echo "::group::cc2510 $label  (make $*)"
-            make $*
-            test -f "$dir/receiver.hex" || { echo "::error::missing $dir/receiver.hex"; return 1; }
+          run_variant() {
+            local label="$1" dir="$2" args="$3"
+            echo "::group::cc2510 $label  (make $args)"
+            # shellcheck disable=SC2086
+            make $args
+            if [ ! -f "$dir/receiver.hex" ]; then
+              echo "::error::missing $dir/receiver.hex"
+              return 1
+            fi
             cp "$dir/receiver.hex" "$out/gu440-$label.hex"
             echo "::endgroup::"
           }
 
-          # 与 firmware/image-update/README.md 的构建表一致
-          build radio              build
-          build nfc                build-nfc                    NFC=1
-          build lowpower-5000      build-nfc-lowpower-5000ms     NFC=1 LOWPOWER=1
-          build lowpower-800       build-nfc-lowpower-800ms      NFC=1 LOWPOWER=1 SLEEP_MS=800
-          build lowpower-1600      build-nfc-lowpower-1600ms     NFC=1 LOWPOWER=1 SLEEP_MS=1600
-          build lowpower-fd        build-nfc-lowpower-5000ms-fd  NFC=1 LOWPOWER=1 FD_WAKE=1
-          build capture            build-nfc-capture             NFC=1 RF_CAPTURE=1
-          build lowpower-ota       build-nfc-lowpower-5000ms-ota NFC=1 LOWPOWER=1 OTA=1
+          while IFS='|' read -r label dir args; do
+            [ -z "$label" ] && continue
+            run_variant "$label" "$dir" "$args"
+          done <<< "$CC2510_VARIANTS"
 
       - name: Build NFC bench firmware
         shell: bash
@@ -79,7 +90,7 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/firmware-out"
           {
-            echo "## CC2510 firmware"
+            echo "## CC2510 firmware — distro SDCC"
             echo
             echo "| file | bytes | sha256 |"
             echo "| --- | --- | --- |"
@@ -89,7 +100,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           sha256sum *.hex | tee SHA256SUMS
 
-      - name: Upload CC2510 hex files
+      - name: Upload distro-SDCC hex files
         uses: actions/upload-artifact@v4
         with:
           name: gu440-cc2510-hex
@@ -97,7 +108,129 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  # 保真构建：作者文档写明用 SDCC 4.0.0，这里装官方 4.0.0 amd64 包，
+  # 产出与作者同代工具链的 hex，并与上面的 distro 构建逐文件对比。
+  cc2510-sdcc400:
+    name: CC2510 firmware (SDCC 4.0.0)
+    needs: cc2510
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install SDCC 4.0.0 (official amd64 build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # 4.0.0 官方二进制依赖较老的运行库；缺了只影响 sdcdb 之类的交互工具，
+          # sdcc / sdas8051 / packihx / sdcpp 仍可用，所以不因安装失败中断。
+          sudo apt-get install -y --no-install-recommends libncurses5 libtinfo5 || \
+            echo "legacy ncurses not available, continuing"
+          curl -fsSL -o /tmp/sdcc-4.0.0.tar.bz2 \
+            "https://downloads.sourceforge.net/project/sdcc/sdcc-linux-amd64/4.0.0/sdcc-4.0.0-amd64-unknown-linux2.5.tar.bz2"
+          sudo rm -rf /opt/sdcc-4.0.0
+          sudo mkdir -p /opt/sdcc-4.0.0
+          # 不假设压缩包内部层级，解完再定位 bin 目录。
+          sudo tar xjf /tmp/sdcc-4.0.0.tar.bz2 -C /opt/sdcc-4.0.0
+          sdcc_bin=$(dirname "$(sudo find /opt/sdcc-4.0.0 -type f -name sdcc -path '*/bin/*' | head -1)")
+          echo "found SDCC bin dir: $sdcc_bin"
+          echo "$sdcc_bin" >> "$GITHUB_PATH"
+          "$sdcc_bin/sdcc" -v 2>&1 | head -3
+          "$sdcc_bin/sdcc" -v 2>&1 | grep -q '4\.0\.0' || {
+            echo "::error::SDCC 4.0.0 is not runnable on this image"
+            exit 1
+          }
+
+      - name: Build all CC2510 variants with SDCC 4.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v sdcc
+          sdcc -v 2>&1 | head -1
+          out="$GITHUB_WORKSPACE/firmware-out"
+          mkdir -p "$out"
+          cd firmware/image-update/cc2510
+
+          run_variant() {
+            local label="$1" dir="$2" args="$3"
+            echo "::group::cc2510 $label  (make $args)"
+            # shellcheck disable=SC2086
+            make $args
+            if [ ! -f "$dir/receiver.hex" ]; then
+              echo "::error::missing $dir/receiver.hex"
+              return 1
+            fi
+            cp "$dir/receiver.hex" "$out/gu440-$label-sdcc400.hex"
+            echo "::endgroup::"
+          }
+
+          while IFS='|' read -r label dir args; do
+            [ -z "$label" ] && continue
+            run_variant "$label" "$dir" "$args"
+          done <<< "$CC2510_VARIANTS"
+
+          cd ../nfc
+          make
+          cp build/nfc-bench.hex "$out/gu440-nfc-bench-sdcc400.hex"
+
+      - name: Fetch distro-SDCC build for comparison
+        uses: actions/download-artifact@v4
+        with:
+          name: gu440-cc2510-hex
+          path: baseline
+
+      - name: Diff the two toolchains
+        shell: bash
+        run: |
+          set -uo pipefail
+          cd "$GITHUB_WORKSPACE"
+          {
+            echo "## SDCC 4.0.0 vs distro SDCC"
+            echo
+            echo "| variant | distro bytes | 4.0.0 bytes | delta | differing bytes |"
+            echo "| --- | --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          different=0
+          total=0
+          for new in firmware-out/*-sdcc400.hex; do
+            base="baseline/$(basename "${new%-sdcc400.hex}.hex")"
+            name="$(basename "$new" -sdcc400.hex)"
+            total=$((total + 1))
+            if [ ! -f "$base" ]; then
+              echo "| \`$name\` | (missing) | $(stat -c%s "$new") | - | - |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            bs=$(stat -c%s "$base")
+            ns=$(stat -c%s "$new")
+            if cmp -s "$base" "$new"; then
+              changed="0 (identical)"
+            else
+              different=$((different + 1))
+              changed=$(cmp -l "$base" "$new" 2>/dev/null | wc -l)
+            fi
+            printf '| `%s` | %s | %s | %+d | %s |\n' \
+              "$name" "$bs" "$ns" "$((ns - bs))" "$changed" >> "$GITHUB_STEP_SUMMARY"
+          done
+          {
+            echo
+            echo "共 $total 个变体，与发行版产物不同的 $different 个。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          sha256sum firmware-out/*.hex | tee firmware-out/SHA256SUMS
+
+      - name: Upload SDCC 4.0.0 hex files
+        uses: actions/upload-artifact@v4
+        with:
+          name: gu440-cc2510-hex-sdcc400
+          path: firmware-out/*.hex
+          if-no-files-found: error
+          retention-days: 90
+
   # nRF51822 发送端：裸机 Cortex-M0，arm-none-eabi-gcc + 自定义 linker script。
+  # 仓库里的 Makefile 保持原样，链接期缺的 -lgcc 由 .github/scripts 里的包装器补。
   nrf51822:
     name: nRF51822 sender (arm-none-eabi)
     runs-on: ubuntu-latest
@@ -112,12 +245,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi make
           arm-none-eabi-gcc --version | head -1
-          dpkg-query -W -f='installed gcc-arm-none-eabi: ${Version}\n' gcc-arm-none-eabi
+          dpkg-query -W -f='distro arm-none-eabi-gcc: ${Version}\n' gcc-arm-none-eabi
+
+      - name: Put the -lgcc wrapper on PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          bindir="$GITHUB_WORKSPACE/.ci-bin"
+          mkdir -p "$bindir"
+          install -m 755 .github/scripts/arm-none-eabi-gcc-link-libgcc.sh "$bindir/arm-none-eabi-gcc"
+          echo "REAL_ARM_GCC=$(command -v arm-none-eabi-gcc)" >> "$GITHUB_ENV"
+          echo "$bindir" >> "$GITHUB_PATH"
+          echo "wrapper installed: $bindir/arm-none-eabi-gcc"
 
       - name: Build sender firmware
         shell: bash
         run: |
           set -euo pipefail
+          command -v arm-none-eabi-gcc
           out="$GITHUB_WORKSPACE/firmware-out"
           mkdir -p "$out"
 
@@ -131,8 +276,14 @@ jobs:
           cp firmware/rf-link-test/nrf51822/sender.hex "$out/gu440-rflink-sender.hex"
           echo "::endgroup::"
 
-          arm-none-eabi-size firmware/image-update/nrf51822/sender.elf
-          arm-none-eabi-size firmware/rf-link-test/nrf51822/sender.elf
+          {
+            echo "## nRF51822 senders"
+            echo
+            echo '```'
+            arm-none-eabi-size firmware/image-update/nrf51822/sender.elf
+            arm-none-eabi-size firmware/rf-link-test/nrf51822/sender.elf
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           sha256sum "$out"/*.hex | tee "$out/SHA256SUMS"
 
       - name: Upload nRF51822 hex files
@@ -188,11 +339,11 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # 打 fw-v* tag 时，把三个 job 的产物合并到同一个 Release。
+  # 打 fw-v* tag 时，把所有 job 的产物合并到同一个 Release。
   release:
     name: Attach firmware to release
     if: startsWith(github.ref, 'refs/tags/fw-v')
-    needs: [ cc2510, nrf51822, c3-bridge ]
+    needs: [ cc2510, cc2510-sdcc400, nrf51822, c3-bridge ]
     runs-on: ubuntu-latest
     steps:
       - name: Download all firmware artifacts
