@@ -1,0 +1,157 @@
+name: build-apk
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Build epaper-image-nfc.apk
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # build.ps1 是 PowerShell 脚本，调用的是 build-tools 里的 d8.bat / aapt2.exe /
+      # zipalign.exe / apksigner.bat，因此必须跑在 Windows runner 上。
+      - name: Locate Android SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $roots = @(
+            $env:ANDROID_HOME,
+            $env:ANDROID_SDK_ROOT,
+            'C:\Android\android-sdk',
+            (Join-Path $env:LOCALAPPDATA 'Android\Sdk')
+          ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+
+          $root = $null
+          $sdkmanager = $null
+          foreach ($candidate in $roots) {
+            foreach ($sub in @('cmdline-tools\latest\bin\sdkmanager.bat', 'tools\bin\sdkmanager.bat')) {
+              $exe = Join-Path $candidate $sub
+              if (Test-Path -LiteralPath $exe) {
+                $root = $candidate
+                $sdkmanager = $exe
+                break
+              }
+            }
+            if ($root) { break }
+          }
+
+          if (-not $root) {
+            Write-Host 'No SDK with cmdline-tools found, bootstrapping a fresh one ...'
+            $root = Join-Path $env:RUNNER_TEMP 'android-sdk'
+            $zip = Join-Path $env:RUNNER_TEMP 'cmdline-tools.zip'
+            $unzip = Join-Path $env:RUNNER_TEMP 'cmdline-tools-unzip'
+            Invoke-WebRequest -Uri 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $unzip -Force
+            $target = Join-Path $root 'cmdline-tools\latest'
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+            Copy-Item -Path (Join-Path $unzip 'cmdline-tools\*') -Destination $target -Recurse -Force
+            $sdkmanager = Join-Path $target 'bin\sdkmanager.bat'
+          }
+
+          Write-Host "SDK root   : $root"
+          Write-Host "sdkmanager : $sdkmanager"
+          "ANDROID_HOME=$root" >> $env:GITHUB_ENV
+          "ANDROID_SDK_ROOT=$root" >> $env:GITHUB_ENV
+          "SDKMANAGER=$sdkmanager" >> $env:GITHUB_ENV
+
+      - name: Install platform android-36.1 and build-tools 36.0.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:JAVA_HOME\bin\java.exe" -version
+
+          ("y`n" * 30) | & $env:SDKMANAGER "--sdk_root=$env:ANDROID_HOME" --licenses | Out-Null
+          & $env:SDKMANAGER "--sdk_root=$env:ANDROID_HOME" 'platforms;android-36.1' 'build-tools;36.0.0' 'platform-tools'
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host ':::: packages matching 36 currently offered by the SDK repo ::::'
+            & $env:SDKMANAGER "--sdk_root=$env:ANDROID_HOME" --list | Select-String -Pattern 'android-3'
+            throw "sdkmanager install failed (exit $LASTEXITCODE)"
+          }
+
+          $required = @(
+            'platforms\android-36.1\android.jar',
+            'build-tools\36.0.0\d8.bat',
+            'build-tools\36.0.0\aapt2.exe',
+            'build-tools\36.0.0\zipalign.exe',
+            'build-tools\36.0.0\apksigner.bat'
+          )
+          foreach ($rel in $required) {
+            $full = Join-Path $env:ANDROID_HOME $rel
+            if (-not (Test-Path -LiteralPath $full)) { throw "missing build dependency: $full" }
+          }
+          Write-Host 'Android SDK packages are ready.'
+
+      # 固定 keystore，避免每次构建签名不同导致覆盖安装失败。
+      - name: Restore debug keystore cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android
+          key: android-debug-keystore-gu440-v1
+
+      - name: Create debug keystore if absent
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $keystore = Join-Path $env:USERPROFILE '.android\debug.keystore'
+          if (-not (Test-Path -LiteralPath $keystore)) {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $keystore) -Force | Out-Null
+            & "$env:JAVA_HOME\bin\keytool.exe" -genkeypair -keystore $keystore -storepass android -keypass android `
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 `
+              -dname "CN=Android Debug,O=Android,C=US"
+            if ($LASTEXITCODE -ne 0) { throw "keytool failed (exit $LASTEXITCODE)" }
+            Write-Host 'Generated a new debug keystore.'
+          } else {
+            Write-Host "Reusing cached keystore: $keystore"
+          }
+          "KEYSTORE=$keystore" >> $env:GITHUB_ENV
+
+      - name: Build APK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'epaper-image-nfc.apk'
+          & pwsh -NoProfile -File '.\firmware\image-update\android\build.ps1' `
+            -AndroidSdk $env:ANDROID_HOME `
+            -JavaHome $env:JAVA_HOME `
+            -DebugKeystore $env:KEYSTORE `
+            -OutputPath $out
+          if ($LASTEXITCODE -ne 0) { throw "build.ps1 failed (exit $LASTEXITCODE)" }
+          if (-not (Test-Path -LiteralPath $out)) { throw 'build.ps1 reported success but produced no APK' }
+          Get-Item -LiteralPath $out | Format-List Name, Length, LastWriteTime
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: epaper-image-nfc
+          path: epaper-image-nfc.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach APK to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: epaper-image-nfc.apk
+          fail_on_unmatched_files: true
