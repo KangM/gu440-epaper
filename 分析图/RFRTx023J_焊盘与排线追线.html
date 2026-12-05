@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RFRTx023J 焊盘与排线追线</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #17282e;
+    --subtle: #4d6067;
+    --line: #d9e2e4;
+    --paper: #f1f5f5;
+    --trace: #4debed;
+    --meter: #ffcb67;
+    --test: #f4a6fc;
+    --reference: #cad1de;
+    font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); background: var(--paper); }
+  main { max-width: 1250px; margin: auto; padding: 34px 22px 48px; }
+  h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.4rem); }
+  h2 { margin: 0 0 .6em; font-size: 1.25rem; }
+  p { margin: .5em 0; line-height: 1.65; }
+  a { color: #006572; text-underline-offset: .2em; }
+  button { font: inherit; cursor: pointer; }
+  .intro { color: var(--subtle); max-width: 68rem; }
+  .panel { margin-top: 20px; padding: 20px; border: 1px solid var(--line); background: white; border-radius: 12px; }
+  .toolbar, .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .toolbar button { border: 1px solid #becdd0; border-radius: 6px; background: white; padding: 6px 12px; }
+  .toolbar button[aria-pressed="true"] { background: #123e44; color: white; border-color: #123e44; }
+  .toolbar button:focus-visible, .pin-button:focus-visible { outline: 3px solid #00a3aa; outline-offset: 2px; }
+  .toolbar label { font-size: .92rem; }
+  .legend { margin: 14px 0 8px; font-size: .9rem; color: var(--subtle); }
+  .legend span { display: inline-flex; gap: 7px; align-items: center; }
+  .legend i { width: 13px; height: 13px; display: inline-block; border: 1px solid #344d50; border-radius: 50%; }
+  #board { display: block; width: 100%; background: #1d2b2c; border-radius: 7px; }
+  .caption { color: var(--subtle); font-size: .92rem; }
+  .visual-text { font-family: "Microsoft YaHei UI", sans-serif; font-weight: 700; paint-order: stroke; stroke: #172629; stroke-width: 5px; stroke-linejoin: round; }
+  .marker { fill: none; stroke-width: 4px; filter: drop-shadow(0 0 4px #152326); }
+  .marker-line { fill: none; stroke-width: 4px; stroke-linecap: round; stroke-linejoin: round; }
+  table { width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; }
+  caption { text-align: left; color: var(--subtle); padding-bottom: 8px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 8px 10px; vertical-align: top; }
+  th { background: #e8f0f0; }
+  tr.selected { background: #e0f4f4; }
+  .pin-button { border: 0; padding: 2px 4px; color: #005d67; background: transparent; font-family: ui-monospace, monospace; font-weight: 700; text-decoration: underline; }
+  .nowrap { white-space: nowrap; }
+  @media (max-width: 650px) {
+    main { padding: 18px 10px; }
+    .panel { padding: 12px; }
+    th, td { padding: 6px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>RFRTx023J 焊盘与排线追线</h1>
+    <p class="intro">VUSION 2.2 GU440 R2.0 的透光实拍与断电通断记录。点击 F01–F24 编号可定位排线座触点和可见焊端。</p>
+  </header>
+
+  <section class="panel" aria-label="主板照片标注">
+    <div class="toolbar" aria-label="照片视图">
+      <button type="button" data-view="uncovered" aria-pressed="true">无标签正面</button>
+      <button type="button" data-view="front" aria-pressed="false">原正面总览</button>
+      <button type="button" data-view="debug" aria-pressed="false">调试焊盘特写</button>
+      <button type="button" data-view="back" aria-pressed="false">背面对照</button>
+      <button type="button" data-view="led" aria-pressed="false">射频与 LED 区</button>
+      <button type="button" data-view="fpc" aria-pressed="false">排线座 24 触点</button>
+      <label><input type="checkbox" id="show-markers" checked> 显示标注</label>
+      <a id="original" href="../实拍图/透光正面无标签遮挡.jpg">查看原图</a>
+    </div>
+    <div class="legend" aria-label="图例">
+      <span><i style="background:var(--trace)"></i>FPC 和主控连线</span>
+      <span><i style="background:var(--meter)"></i>电源和 LED</span>
+      <span><i style="background:var(--test)"></i>调试接口</span>
+      <span><i style="background:var(--reference)"></i>器件和其他点位</span>
+    </div>
+    <svg id="board" role="img" aria-label="RFRTx023J 正面照片和焊盘标注"></svg>
+    <p class="caption" id="caption"></p>
+    <p class="caption"><a id="evidence" href="../实拍图/正面点位分析.png">查看手写实测图</a></p>
+  </section>
+
+  <section class="panel" aria-labelledby="test-title">
+    <h2 id="test-title">调试焊盘与电源实测</h2>
+    <table>
+      <caption>电池和屏幕均已断开。黑表笔接电池负极弹片，红表笔接各测点，阻值为在板读数。</caption>
+      <thead><tr><th scope="col">测点</th><th scope="col">实测连接</th><th scope="col">对地阻值</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">T1</th><td>GND，电池负极</td><td class="nowrap">0.12 Ω</td></tr>
+        <tr><th scope="row">T2</th><td>DC，CC2510 第 16 脚 P2_2</td><td class="nowrap">3.2 kΩ</td></tr>
+        <tr><th scope="row">T3</th><td>DD，CC2510 第 15 脚 P2_1</td><td class="nowrap">22 MΩ</td></tr>
+        <tr><th scope="row">T4</th><td>VBAT+，直接接电池正极，标称 +3 V</td><td class="nowrap">13 MΩ</td></tr>
+        <tr><th scope="row">T5</th><td>RESET_N，CC2510 第 31 脚及正面黑色贴片器件上焊端</td><td class="nowrap">13 MΩ</td></tr>
+      </tbody>
+    </table>
+    <p>两组电池弹片并联，高弹片为正极，矮弹片为负极。VBAT+ 直通 CC2510 第 2、10 脚。正面 2×3 方盘为跨电源的空焊盘。无标签正面中排线座朝左，上排接 VBAT+，下排接 GND。排线座朝右的照片旋转了 180°，上排接 GND，下排接 VBAT+。背面 3×3 孔阵接地，位于主控散热焊盘背后。</p>
+    <p>白灯阳极与 RGB 共阳极实测相连，均接 1GI 第 6 脚 VOUT。正面两颗 TV 各控制两个阴极。排线座朝左时，左上为 G/R，右下为 B/白灯。断电测得 T2 到 1GI 的 EN 为 1.00 kΩ，T3 到白灯栅极支路为 4.7 kΩ。</p>
+    <p class="caption"><a href="../实拍图/壳子正负极.jpg">电池仓极性</a> · <a href="https://www.ti.com/lit/ds/symlink/cc2510.pdf#page=26">TI CC2510 数据手册图 7、表 25</a> · <a href="../数据手册/VUSION_22_资料索引.md">器件资料索引</a></p>
+  </section>
+
+  <section class="panel" aria-labelledby="fpc-title">
+    <h2 id="fpc-title">排线座 24 触点实测</h2>
+    <p>排线座朝右，焊脚由上往下沿用 F01–F24。F09–F14 的主控焊端标在无标签正面，换层过孔标在背面。</p>
+    <table>
+      <caption>按 FPC 焊脚记录断电通断结果。换层路径可对照手写实测图。</caption>
+      <thead><tr><th scope="col">焊脚</th><th scope="col">实测连接</th><th scope="col">点位说明</th></tr></thead>
+      <tbody id="fpc-rows"></tbody>
+    </table>
+    <p class="caption">F09–F14 的信号名来自 GL120 的相同 GPIO 映射。E2213JS0E1 的电平、极性和刷新命令有待本机核对。<a href="../实拍图/屏幕座走线分析.png">FPC 通断手写图</a> · <a href="../实拍图/小元件细节.jpg">屏幕供电区显微照片</a> · <a href="../VUSION_22_GU440_硬件分析.md#与-gl120-参考板对照">GL120 对照</a></p>
+  </section>
+</main>
+<script>
+  const frontPhoto = "../实拍图/透光正面无标签遮挡.jpg";
+  const uncoveredFront = "../实拍图/透光正面无标签遮挡.jpg";
+  const uncoveredBack = "../实拍图/透光背面无标签遮挡.jpg.jpg";
+  const frontEvidence = "../实拍图/正面点位分析.png";
+  const backEvidence = "../实拍图/背板点位分析.png";
+  const fpcEvidence = "../实拍图/屏幕座走线分析.png";
+  const viewList = {
+    uncovered: {photo: uncoveredFront, evidence: frontEvidence, box: "1530 1110 1920 1550", label: "无标签正面", caption: "排线座在左。2×3 方盘上排接 VBAT+，下排接 GND。T1–T5 沿用原编号。单独标出的数字是 CC2510 引脚号。"},
+    front: {photo: frontPhoto, evidence: frontEvidence, box: "70 820 3990 1900", label: "正面总览", caption: "排线座在右。2×3 方盘上排接 GND，下排接 VBAT+。"},
+    debug: {photo: frontPhoto, evidence: frontEvidence, box: "950 880 1610 1380", label: "调试焊盘特写", caption: "排线座朝右。2×3 方盘上排接 GND，下排接 VBAT+。紫线是主控焊端到过孔的局部走向。"},
+    back: {photo: uncoveredBack, evidence: backEvidence, box: "38 830 3960 1855", label: "无标签背面", caption: "NFC 线圈在左，LED 在右。白灯 + 与 RGB 共阳 + 同接 1GI 第 6 脚 VOUT。单独标出的数字沿用手写图的 CC2510 引脚号。"},
+    led: {photo: uncoveredFront, evidence: "../实拍图/2.4g相关.jpeg", evidenceLabel: "查看两颗 TV 的显微原图", box: "2810 920 1070 1450", label: "射频与 LED 区", caption: "实测 1GI 第 6 脚 VOUT 给白灯和 RGB 共阳极供电。左上 TV 控制 G、R，右下 TV 控制 B、白灯。紫色标注为断电实测的控制支路端点和阻值。"},
+    fpc: {photo: frontPhoto, evidence: fpcEvidence, box: "2500 1100 1110 1030", label: "排线座 24 触点", caption: "F01 在上，F24 在下。点击表格编号显示对应焊端或过孔。F15/F16、F21、F23 的背面走向见手写图。"}
+  };
+  const testPads = [[1606,1013], [1728,1015], [1848,1013], [1848,1260], [2419,1016]];
+  const testNames = ["T1 GND", "T2 DC", "T3 DD", "T4 VBAT+", "T5 RESET_N"];
+  const debugNets = [
+    {label:"16 / DC", path:"1354,1683 1354,1614 1340,1597", end:[1340,1597], text:[1185,1568]},
+    {label:"15 / DD", path:"1386,1683 1387,1580 1388,1553", end:[1388,1553], text:[1430,1559]},
+    {label:"31 / RESET_N", path:"1387,2065 1387,2098 1378,2114", end:[1378,2114], text:[1420,2185]}
+  ];
+  const pinY = [1307,1339,1370,1402,1433,1464,1495,1527,1558,1590,1621,1652,1684,1715,1747,1778,1810,1841,1872,1903,1935,1966,1997,2028];
+  const fpcPins = [
+    ["空", null, "实测未见连接"],
+    ["FK 器件右上焊端及背面 F02 测点", [3007,1223], "手写图蓝线"],
+    ["FK 器件左上焊端", [2920,1224], "手写图红线"],
+    ["电容空焊盘", [2815,1515], "排线座左方空位"],
+    ["电容", [2830,1645], "横置电容右焊端"],
+    ["空", null, "实测未见连接"],
+    ["空", null, "实测未见连接"],
+    ["GND", null, "电池负极"],
+    ["CC2510 第 36 脚 P1_3", [2993,1559], "GL120 对照为 BUSY，背面 F09 圆盘与过孔"],
+    ["CC2510 第 14 脚 P2_0", [2959,1591], "GL120 对照为屏幕 RESET，背面换层过孔"],
+    ["CC2510 第 1 脚 P1_2", [2993,1621], "GL120 对照为 D/C，背面换层过孔"],
+    ["CC2510 第 6 脚 P0_1", [2960,1653], "GL120 对照为 CS，背面换层过孔"],
+    ["CC2510 第 11 脚 P0_5", [2993,1684], "GL120 对照为 SCLK，背面换层过孔"],
+    ["CC2510 第 8 脚 P0_3", [2959,1716], "GL120 对照为 SDI / MOSI，背面 F14 圆盘与过孔"],
+    ["与 F16 相通", [3038,1755], "共用 F15/F16 背面走线"],
+    ["与 F15 相通，经背面接电感、电容和 XDt 器件等", [3038,1755], "手写图黄色虚线"],
+    ["GND", null, "电池负极"],
+    ["电容", [2818,1760], "小横置电容右焊端"],
+    ["空", null, "实测未见连接"],
+    ["电容", [2850,1880], "横置电容右焊端"],
+    ["经背面接电容和顶标 4 的二极管", [2969,1949], "手写图紫线"],
+    ["电容", [2850,2010], "靠近弹片的横置电容右焊端"],
+    ["经背面接电容和顶标 4 的二极管", [3023,2003], "手写图白线"],
+    ["电容", [3000,2061], "排线座下方电容上焊端"]
+  ];
+
+  const board = document.querySelector("#board");
+  const labels = document.querySelector("#show-markers");
+  const rows = document.querySelector("#fpc-rows");
+  let currentView = "uncovered";
+  let selectedPin = 0;
+  const colors = {trace:"#4debed", meter:"#ffcb67", test:"#f4a6fc", reference:"#cad1de"};
+
+  function svgNode(tag, attrs, content) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key,value] of Object.entries(attrs)) node.setAttribute(key,value);
+    if (content) node.textContent = content;
+    board.append(node);
+  }
+
+  function note(x, y, label, color, size = 37, anchor = "start") {
+    svgNode("text", {x,y,fill:color,"font-size":size,"text-anchor":anchor,class:"visual-text"}, label);
+  }
+
+  function ring(x, y, radius, color, dashed = false) {
+    const attributes = {cx:x,cy:y,r:radius,stroke:color,class:"marker"};
+    if (dashed) attributes["stroke-dasharray"] = "9 6";
+    svgNode("circle", attributes);
+  }
+
+  function route(points, color, dashed = false) {
+    const attributes = {points,stroke:color,class:"marker-line"};
+    if (dashed) attributes["stroke-dasharray"] = "9 6";
+    svgNode("polyline", attributes);
+  }
+
+  function box(x, y, width, height, color) {
+    svgNode("rect", {x,y,width,height,rx:13,stroke:color,"stroke-dasharray":"13 9",class:"marker"});
+  }
+
+  function markPoints(points, color, radius, size) {
+    for (const [x,y,label,tx,ty] of points) {
+      ring(x,y,radius,color);
+      note(tx,ty,label,color,size);
+    }
+  }
+
+  function markDebug(closeUp) {
+    testPads.forEach(([x,y], i) => {
+      ring(x,y,37,colors.test);
+      const labelY = i === 3 ? y + 82 : i === 1 ? y + 78 : y - 51;
+      note(x,labelY,testNames[i],colors.test,30,"middle");
+    });
+    box(1060,926,411,142,colors.meter);
+    box(1060,1074,411,133,colors.meter);
+    note(1060,913,"GND",colors.meter,37);
+    note(1060,1252,"VBAT+",colors.meter,37);
+    if (closeUp) {
+      for (const net of debugNets) {
+        route(net.path,colors.test);
+        ring(...net.end,16,colors.test);
+        note(...net.text,net.label,colors.test,36);
+      }
+      ring(1552,2016,16,colors.reference);
+      note(1590,2074,"1 脚定位点",colors.reference,35);
+    } else {
+      box(1180,1645,438,452,colors.trace);
+      note(1190,2180,"CC2510F32",colors.trace,49);
+      box(3115,1264,380,830,colors.trace);
+      note(3508,1680,"24 触点",colors.trace,47);
+      markPoints([
+        [1773,2319,"正极",1600,2414],
+        [2382,2337,"正极",2375,2461],
+        [338,1645,"负极",188,1580],
+        [2485,2002,"负极",2390,1927]
+      ],colors.meter,50,44);
+    }
+  }
+
+  function markUncovered() {
+    const points = [
+      [2428,2524],
+      [2316,2524],
+      [2197,2525],
+      [2200,2307],
+      [1675,2530]
+    ];
+    points.forEach(([x,y], i) => {
+      ring(x,y,33,colors.test);
+      const [labelX,labelY] = [[2445,2591],[2316,2630],[2190,2591],[2200,2260],[1667,2477]][i];
+      note(labelX,labelY,testNames[i],colors.test,27,"middle");
+    });
+    route("2316,2524 2348,2508 2368,2479",colors.test);
+    ring(2368,2479,13,colors.test);
+    route("2197,2525 2137,2526",colors.test);
+    ring(2137,2526,13,colors.test);
+    route("2640,1908 2637,2027",colors.test);
+    ring(2637,2027,13,colors.test);
+    note(2660,2055,"15 / DD",colors.test,26);
+    route("2672,1908 2672,1961 2680,1983",colors.test);
+    ring(2680,1983,13,colors.test);
+    note(2712,1982,"16 / DC",colors.test,26);
+    ring(2654,1490,13,colors.test);
+    route("2650,1540 2654,1490",colors.test);
+    note(2668,1525,"31 / RESET_N",colors.test,26);
+    ring(3096,1407,15,colors.test);
+    route("3096,1407 3094,1455",colors.test);
+    ring(3094,1455,19,colors.test);
+    note(3115,1435,"RESET_N",colors.test,26);
+    markPoints([
+      [2495,1537,"F09 → 36",2470,1483],
+      [2615,1908,"F10 → 14",2591,1881],
+      [2435,1607,"F11 → 1",2476,1618],
+      [2435,1761,"F12 → 6",2476,1765],
+      [2525,1908,"F13 → 11",2397,1980],
+      [2435,1824,"F14 → 8",2476,1835]
+    ],colors.trace,11,26);
+    markPoints([
+      [2435,1637,"2",2398,1648],
+      [2495,1908,"10",2468,1873]
+    ],colors.meter,9,24);
+    markPoints([
+      [1784,2303,"8",1775,2264],
+      [1782,2420,"9",1773,2380],
+      [1784,2529,"35",1771,2579],
+      [2200,2419,"7",2193,2379],
+      [2314,2420,"11",2300,2380]
+    ],colors.reference,27,28);
+    box(2524,2345,401,100,colors.meter);
+    box(2524,2487,401,100,colors.meter);
+    note(2943,2406,"VBAT+",colors.meter,32);
+    note(2943,2546,"GND",colors.meter,32);
+    markLedComponents();
+  }
+
+  function markLedComponents() {
+    box(2998,1181,124,94,colors.reference);
+    note(3074,1164,"TV",colors.reference,28);
+    box(3285,1392,124,94,colors.reference);
+    note(3369,1374,"TV",colors.reference,28);
+    box(3140,2190,121,100,colors.reference);
+    note(3268,2243,"1GI",colors.reference,28);
+  }
+
+  function markFpc() {
+    fpcPins.forEach(([connection,end], i) => {
+      const color = connection === "空" ? colors.reference : connection === "GND" ? colors.meter : colors.trace;
+      const y = pinY[i];
+      const active = selectedPin === i+1;
+      note(3510,y+8,"F" + String(i+1).padStart(2,"0"),color,24);
+      route("3206," + y + " 3498," + y,color,true);
+      ring(3206,y,active ? 14 : 7,color);
+      if (end && (selectedPin === 0 || active)) {
+        ring(...end,active ? 24 : 15,color);
+        if (active) note(end[0]-28,end[1]-23,"F" + String(i+1).padStart(2,"0"),color,25,"end");
+      }
+    });
+  }
+
+  function markBack() {
+    route("2166,1037 2188,1022 2475,1022 2597,1145 2599,1198 2599,1327 2575,1358 2575,1451 2598,1480 2599,1509 2658,1572 2692,1573",colors.test,true);
+    route("2405,1087 2510,1187 2511,1242 2525,1262 2494,1300 2495,1360 2495,1434 2554,1496 2555,1530 2642,1618 2734,1618",colors.test,true);
+    box(2538,1770,253,250,colors.meter);
+    note(2810,1875,"3×3 GND 散热过孔",colors.meter,44);
+    markPoints([
+      [2594,1201,"T3 / DD",2646,1195],
+      [2493,1364,"T2 / DC",2543,1380],
+      [1956,2096,"T5 / RESET_N",1710,2043]
+    ],colors.test,46,36);
+    ring(2690,1575,18,colors.test);
+    ring(2738,1620,18,colors.test);
+    markPoints([
+      [2165,1037,"T3 换层",2070,990],
+      [2405,1087,"T2 换层",2450,1081],
+      [2695,2126,"RESET_N",2605,2090],
+      [3142,2201,"到正面 RESET_N 焊端",3172,2166]
+    ],colors.test,19,34);
+    route("2695,2126 2753,2126 2824,2190 3028,2190 3051,2201 3142,2201",colors.test,true);
+    markPoints([
+      [1079,1279,"F02",1052,1216],
+      [2209,1482,"F09",2102,1435],
+      [1266,1757,"F14",1205,1702],
+      [1520,1318,"F15/F16",1565,1388],
+      [1350,1889,"F21",1403,1880],
+      [1271,2025,"F23",1325,2025]
+    ],colors.trace,43,40);
+    markPoints([
+      [2320,2009,"F09",2359,2018],
+      [2281,1566,"F10",2185,1580],
+      [2323,2066,"F11",2359,2076],
+      [2248,1853,"F12",2156,1863],
+      [2213,1692,"F13",2126,1680],
+      [2217,1801,"F14",2129,1795]
+    ],colors.trace,16,32);
+    markPoints([
+      [1606,1123,"5",1657,1124],
+      [1875,1265,"9",1810,1219],
+      [2185,1242,"7",2145,1183],
+      [2341,1262,"11",2308,1205],
+      [1266,2317,"4",1222,2392],
+      [1457,2167,"12",1387,2132],
+      [1573,2286,"3",1525,2367],
+      [1763,2222,"4",1715,2301],
+      [2464,2545,"35",2435,2479],
+      [3076,2286,"33",3020,2366]
+    ],colors.reference,38,40);
+    markPoints([
+      [1128,2398,"NFC 相关",933,2474],
+      [3508,1279,"六脚器件相关",3310,1206]
+    ],colors.reference,39,38);
+    markPoints([
+      [3015,1000,"GND",3075,994],
+      [2947,1150,"VBAT+",2998,1153],
+      [3103,2480,"RGB 共阳 +",2855,2473],
+      [3345,2415,"G",3319,2363],
+      [3464,2510,"R",3442,2589],
+      [3590,2415,"B",3570,2363],
+      [3671,2286,"白灯 −",3505,2282]
+    ],colors.meter,33,40);
+    ring(3842,2092,28,colors.meter);
+    note(3830,2047,"白灯 +",colors.meter,40,"end");
+  }
+
+  function draw() {
+    const view = viewList[currentView];
+    board.setAttribute("viewBox",view.box);
+    board.setAttribute("aria-label","RFRTx023J " + view.label);
+    board.replaceChildren();
+    svgNode("image",{href:view.photo,width:4096,height:3072});
+    document.querySelector("#original").setAttribute("href",view.photo);
+    const evidenceLink = document.querySelector("#evidence");
+    evidenceLink.setAttribute("href",view.evidence);
+    evidenceLink.textContent = view.evidenceLabel || "查看手写实测图";
+    document.querySelector("#caption").textContent = view.caption;
+    if (!labels.checked) return;
+    if (currentView === "uncovered") markUncovered();
+    if (currentView === "front" || currentView === "debug") markDebug(currentView === "debug");
+    if (currentView === "fpc") markFpc();
+    if (currentView === "back") markBack();
+    if (currentView === "led") {
+      markLedComponents();
+      ring(3147,2262,10,colors.meter);
+      route("3139,2270 3124,2284 3096,2284",colors.meter);
+      note(3088,2291,"6 / VOUT 共阳",colors.meter,26,"end");
+      ring(3253,2232,9,colors.test);
+      route("3261,2229 3290,2181 3319,2181",colors.test);
+      note(3329,2188,"2 / EN · T2 1.00 kΩ",colors.test,26);
+      ring(3342,1333,17,colors.test);
+      route("3357,1323 3380,1302 3406,1302",colors.test);
+      note(3414,1309,"白灯 G1 · T3 4.7 kΩ",colors.test,26);
+      markPoints([
+        [3200,1190,"R",3238,1198],
+        [3197,1261,"G",3235,1269],
+        [3478,1409,"B",3521,1417],
+        [3482,1479,"白灯 −",3525,1487]
+      ],colors.meter,18,27);
+    }
+  }
+
+  function setView(view) {
+    currentView = view;
+    document.querySelectorAll("[data-view]").forEach(button => {
+      button.setAttribute("aria-pressed",button.dataset.view === view);
+    });
+    draw();
+  }
+
+  function selectPin(n) {
+    selectedPin = n;
+    labels.checked = true;
+    rows.querySelectorAll("tr").forEach((row,index) => row.classList.toggle("selected",index+1 === n));
+    setView("fpc");
+    board.scrollIntoView({block:"nearest"});
+  }
+
+  fpcPins.forEach(([connection,,detail], i) => {
+    const row = rows.insertRow();
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "pin-button";
+    button.textContent = "F" + String(i+1).padStart(2,"0");
+    button.addEventListener("click",() => selectPin(i+1));
+    row.insertCell().append(button);
+    row.insertCell().textContent = connection;
+    row.insertCell().textContent = detail;
+  });
+  document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click",() => {
+    selectedPin = 0;
+    rows.querySelectorAll("tr.selected").forEach(row => row.classList.remove("selected"));
+    setView(button.dataset.view);
+  }));
+  labels.addEventListener("change",draw);
+  const requestedView = window.location.hash.slice(1);
+  setView(Object.hasOwn(viewList, requestedView) ? requestedView : "uncovered");
+</script>
+</body>
+</html>

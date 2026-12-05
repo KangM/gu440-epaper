@@ -1,0 +1,4 @@
+Pillow==13.0.0
+pyocd==0.46.1
+cryptography>=44
+intelhex>=2.3

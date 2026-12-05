@@ -1,0 +1,325 @@
+package epaper.image;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+import java.util.Locale;
+
+final class ImageEditor {
+    private static final int WIDTH = PanelImage.WIDTH;
+    private static final int HEIGHT = PanelImage.HEIGHT;
+    private static final int ZOOM_STEPS = 500;
+    private static final float MIN_ZOOM = 0.25f;
+
+    static final class Framing {
+        float zoom = 1;
+        float x;
+        float y;
+        boolean rotated;
+        PanelQuantizer.Mode mode = PanelQuantizer.Mode.TRICOLOR;
+
+        Framing() {
+        }
+
+        Framing(Framing previous) {
+            if (previous != null) {
+                zoom = previous.zoom;
+                x = previous.x;
+                y = previous.y;
+                rotated = previous.rotated;
+                mode = previous.mode;
+            }
+        }
+    }
+
+    interface Applied {
+        void use(Framing framing, byte[] image);
+    }
+
+    private final Activity activity;
+    private final Bitmap source;
+    private final Framing framing;
+    private final float fillZoom;
+    private final float maxZoom;
+    private CropPreview preview;
+    private SeekBar zoomBar;
+    private TextView zoomLabel;
+
+    ImageEditor(Activity activity, Bitmap source, Framing initial) {
+        this.activity = activity;
+        this.source = source;
+        framing = new Framing(initial);
+        float fillScale = Math.max((float) WIDTH / source.getWidth(),
+                (float) HEIGHT / source.getHeight());
+        fillZoom = fillScale / PanelImage.fitScale(source);
+        maxZoom = Math.max(8, 2 * fillZoom);
+    }
+
+    AlertDialog show(Applied apply, Runnable dismissed) {
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(18), dp(6), dp(18), dp(4));
+        scroll.addView(content);
+
+        preview = new CropPreview(activity);
+        int screen = activity.getResources().getConfiguration().screenHeightDp;
+        int height = Math.max(200, Math.min(350, screen - 270));
+        content.addView(preview, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(height)));
+
+        TextView gestures = new TextView(activity);
+        gestures.setText("拖动裁切 · 双指缩放");
+        gestures.setGravity(Gravity.CENTER);
+        content.addView(gestures);
+
+        LinearLayout zoomRow = new LinearLayout(activity);
+        zoomRow.setGravity(Gravity.CENTER_VERTICAL);
+        zoomBar = new SeekBar(activity);
+        zoomBar.setMax(ZOOM_STEPS);
+        zoomBar.setContentDescription("缩放比例");
+        zoomRow.addView(zoomBar, new LinearLayout.LayoutParams(0, dp(45), 1));
+        zoomLabel = new TextView(activity);
+        zoomLabel.setGravity(Gravity.END);
+        zoomLabel.setMinWidth(dp(60));
+        zoomRow.addView(zoomLabel);
+        content.addView(zoomRow);
+        syncZoom();
+        zoomBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser) {
+                    scaleTo((float) (MIN_ZOOM * Math.pow(maxZoom / MIN_ZOOM,
+                            (double) value / ZOOM_STEPS)), 0, 0, 0, 0);
+                }
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+
+        LinearLayout framingRow = new LinearLayout(activity);
+        addButton(framingRow, "适应", () -> center(1));
+        addButton(framingRow, "铺满", () -> center(fillZoom));
+        addButton(framingRow, "旋转 180°", () -> {
+            framing.rotated = !framing.rotated;
+            preview.update();
+        });
+        content.addView(framingRow);
+
+        PanelQuantizer.Mode[] modes = PanelQuantizer.Mode.values();
+        String[] labels = new String[modes.length];
+        for (int i = 0; i < modes.length; ++i) {
+            labels[i] = modes[i].label;
+        }
+        Spinner palette = new Spinner(activity, Spinner.MODE_DROPDOWN);
+        palette.setContentDescription("图像颜色模式");
+        ArrayAdapter<String> choices = new ArrayAdapter<>(activity,
+                android.R.layout.simple_spinner_item, labels);
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        palette.setAdapter(choices);
+        palette.setSelection(framing.mode.ordinal());
+        palette.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                framing.mode = modes[position];
+                preview.update();
+            }
+
+            @Override public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        content.addView(palette, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(45)));
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("裁切和颜色")
+                .setView(scroll)
+                .setPositiveButton("应用", (ignored, which) ->
+                        apply.use(new Framing(framing), encode()))
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.setOnDismissListener(ignored -> dismissed.run());
+        dialog.show();
+        return dialog;
+    }
+
+    private byte[] encode() {
+        return PanelImage.encodeCrop(source, framing.zoom, framing.x, framing.y,
+                framing.rotated, framing.mode);
+    }
+
+    private void addButton(LinearLayout row, String label, Runnable action) {
+        Button button = new Button(activity);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setOnClickListener(view -> action.run());
+        row.addView(button, new LinearLayout.LayoutParams(0, dp(46), 1));
+    }
+
+    private void center(float zoom) {
+        framing.zoom = zoom;
+        framing.x = 0;
+        framing.y = 0;
+        syncZoom();
+        preview.update();
+    }
+
+    private void scaleTo(float zoom, float oldX, float oldY, float newX, float newY) {
+        float updated = Math.max(MIN_ZOOM, Math.min(maxZoom, zoom));
+        float ratio = updated / framing.zoom;
+        framing.x = newX + (framing.x - oldX) * ratio;
+        framing.y = newY + (framing.y - oldY) * ratio;
+        framing.zoom = updated;
+        syncZoom();
+        preview.update();
+    }
+
+    private void syncZoom() {
+        double units = Math.log(framing.zoom / MIN_ZOOM) / Math.log(maxZoom / MIN_ZOOM);
+        zoomBar.setProgress((int) Math.round(units * ZOOM_STEPS));
+        zoomLabel.setText(String.format(Locale.ROOT, "%d%%", Math.round(framing.zoom * 100)));
+    }
+
+    private int dp(float value) {
+        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+    }
+
+    private final class CropPreview extends View {
+        private final RectF window = new RectF();
+        private final Paint fill = new Paint();
+        private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final ScaleGestureDetector pinch;
+        private Bitmap pixels;
+        private boolean dirty = true;
+        private boolean dragged;
+        private float lastX;
+        private float lastY;
+
+        CropPreview(Context context) {
+            super(context);
+            setContentDescription("104 乘 212 像素裁切预览");
+            border.setColor(0xffa69a96);
+            border.setStyle(Paint.Style.STROKE);
+            border.setStrokeWidth(dp(1));
+            pinch = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                private float anchorX;
+                private float anchorY;
+
+                @Override
+                public boolean onScaleBegin(ScaleGestureDetector detector) {
+                    anchorX = panelX(detector.getFocusX());
+                    anchorY = panelY(detector.getFocusY());
+                    return true;
+                }
+
+                @Override
+                public boolean onScale(ScaleGestureDetector detector) {
+                    float x = panelX(detector.getFocusX());
+                    float y = panelY(detector.getFocusY());
+                    scaleTo(framing.zoom * detector.getScaleFactor(), anchorX, anchorY, x, y);
+                    anchorX = x;
+                    anchorY = y;
+                    dragged = true;
+                    return true;
+                }
+            });
+            pinch.setQuickScaleEnabled(false);
+        }
+
+        void update() {
+            dirty = true;
+            postInvalidateOnAnimation();
+        }
+
+        @Override
+        protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+            float inset = dp(3);
+            float scale = Math.min((width - 2 * inset) / WIDTH, (height - 2 * inset) / HEIGHT);
+            float halfWidth = WIDTH * scale * 0.5f;
+            float halfHeight = HEIGHT * scale * 0.5f;
+            window.set(width * 0.5f - halfWidth, height * 0.5f - halfHeight,
+                    width * 0.5f + halfWidth, height * 0.5f + halfHeight);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (dirty) {
+                pixels = PanelImage.preview(encode());
+                dirty = false;
+            }
+            canvas.drawColor(0xfff4ede8);
+            canvas.drawBitmap(pixels, null, window, fill);
+            canvas.drawRect(window, border);
+        }
+
+        private float panelX(float viewX) {
+            return (viewX - window.centerX()) * WIDTH / window.width();
+        }
+
+        private float panelY(float viewY) {
+            return (viewY - window.centerY()) * HEIGHT / window.height();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (!window.contains(event.getX(), event.getY())) {
+                    return false;
+                }
+                getParent().requestDisallowInterceptTouchEvent(true);
+                lastX = event.getX();
+                lastY = event.getY();
+                dragged = false;
+            }
+            pinch.onTouchEvent(event);
+            if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 1) {
+                float x = event.getX();
+                float y = event.getY();
+                framing.x += panelX(x) - panelX(lastX);
+                framing.y += panelY(y) - panelY(lastY);
+                lastX = x;
+                lastY = y;
+                dragged = true;
+                update();
+            } else if (action == MotionEvent.ACTION_POINTER_UP) {
+                int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                lastX = event.getX(remaining);
+                lastY = event.getY(remaining);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                getParent().requestDisallowInterceptTouchEvent(false);
+                if (!dragged && action == MotionEvent.ACTION_UP) {
+                    performClick();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public boolean performClick() {
+            return super.performClick();
+        }
+    }
+}
