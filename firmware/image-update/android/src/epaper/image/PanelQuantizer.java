@@ -177,15 +177,24 @@ final class PanelQuantizer {
         return image;
     }
 
-    /* sensitivity 越大越容易判成红色：100 时连砖红、橙褐都进红平面，
-       0 时只保留饱和度很高的正红。50 与旧版写死的门限等价。 */
+    /* 只看色相和饱和度，不看绝对亮度。旧判据把门限写成 r 的百分比，
+       r 越小门槛越低，于是亮度掉的暖肤色（r≈175, g≈124, b≈99）反而
+       通过判定，人脸暗部会整块变红。改成"红是最大通道 + 饱和度够高 +
+       色相没偏到橙"之后，正红 (220,30,35) 的 delta/r 是 0.86，同亮度
+       的肤色只有 0.43，一刀就能分开。
+       sensitivity 越大越松：100 时连砖红、品红都算红，0 时只留正红。 */
     private static boolean isRed(int r, int g, int b, int sensitivity) {
-        int redness = r - Math.max(g, b);
+        if (r < g || r < b) {
+            return false;
+        }
+        int delta = r - (g < b ? g : b);
         double k = (sensitivity - 50) / 50.0;
-        int floor = (int) Math.round(27 * (1 - k * 0.75));
-        int gap = (int) Math.round(29 * (1 - k * 0.7));
-        double ratio = 0.24 * (1 - k * 0.7);
-        return redness >= floor && r - g >= gap && redness > r * ratio;
+        double saturation = 0.55 - 0.15 * k;
+        double warm = 0.30 + 0.15 * k;
+        int floor = (int) Math.round(40 - 12 * k);
+        return delta >= floor
+                && delta >= saturation * r
+                && (g - b) <= warm * delta;
     }
 
     private static void setPixel(byte[] image, int index, int plane) {
