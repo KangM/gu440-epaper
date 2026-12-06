@@ -48,12 +48,13 @@
 #define IMG_HISTORY_LIMIT 3u
 #define IMG_HISTORY_ENTRY_BYTES 6u
 
-/* Half refresh. BEGIN payload bytes 6..7 carry a hold time in milliseconds and
-   byte 8 carries IMG_HOLD_MAGIC; without the handshake the value is ignored and
+/* Half refresh. BEGIN payload byte 6 carries a hold time in units of 100 ms and
+   byte 7 carries IMG_HOLD_MAGIC; without the handshake the value is ignored and
    the panel runs the full waveform. The hold time is not stored, so it must be
    sent with every BEGIN and resets to a full refresh on power loss. */
 #define IMG_HOLD_MAGIC 0x5au
-#define IMG_HOLD_MAX 30000u
+#define IMG_HOLD_UNIT_MS 100u
+#define IMG_HOLD_MAX 245u
 
 #define IMG_OK 0u
 #define IMG_BAD_ARGUMENT 1u

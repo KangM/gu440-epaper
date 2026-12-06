@@ -29,8 +29,8 @@ final class ImageEditor {
     private static final int ANGLE_STEPS = 720;
     private static final float MIN_ZOOM = 0.2f;
     private static final float SNAP_DEGREES = 1.5f;
-    private static final int HOLD_STEPS = 490;
-    private static final int HOLD_MS_MAX = 24500;
+    private static final int HOLD_STEPS = 245;
+    private static final int HOLD_UNIT_MS = 100;
     private static final float[] SNAP_TARGETS = {-180f, -90f, 0f, 90f, 180f};
 
     static final class Framing {
@@ -293,7 +293,7 @@ final class ImageEditor {
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         SeekBar holdBar = new SeekBar(activity);
         holdBar.setMax(HOLD_STEPS);
-        holdBar.setProgress(Math.round(framing.holdMs / (float) HOLD_MS_MAX * HOLD_STEPS));
+        holdBar.setProgress(framing.holdMs / HOLD_UNIT_MS);
         holdBar.setContentDescription("写入时提前断电的时刻，越小越浅");
         holdRow.addView(holdBar, new LinearLayout.LayoutParams(0, dp(45), 1));
         holdLabel = new TextView(activity);
@@ -306,7 +306,7 @@ final class ImageEditor {
             @Override
             public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
                 if (fromUser) {
-                    framing.holdMs = Math.round(value * (float) HOLD_MS_MAX / HOLD_STEPS / 50) * 50;
+                    framing.holdMs = value * HOLD_UNIT_MS;
                     syncHold();
                 }
             }

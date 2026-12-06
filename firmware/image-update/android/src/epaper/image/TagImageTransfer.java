@@ -179,13 +179,14 @@ final class TagImageTransfer {
     }
 
     private void openWrite(NfcA nfc, Progress progress) throws IOException {
-        /* Bytes 6..7 are the half-refresh hold time, byte 8 is the handshake the
-           firmware requires before it will honour them. */
-        byte[] data = new byte[9];
+        /* Byte 6 is the half-refresh hold time in 100 ms units, byte 7 is the
+           handshake the firmware requires before it will honour it. One byte
+           keeps the feature inside the OTA build's remaining ROM. */
+        byte[] data = new byte[8];
         store32(data, 0, imageCrc);
         store16(data, 4, IMAGE_BYTES);
-        store16(data, 6, holdMs);
-        data[8] = (byte) 0x5a;
+        data[6] = (byte) Math.min(245, Math.max(0, holdMs / 100));
+        data[7] = (byte) 0x5a;
         exchangeWhenReady(nfc, makeRequest(OP_BEGIN, imageId, 0, data, 0, data.length), progress);
     }
 

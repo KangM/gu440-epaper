@@ -3,10 +3,12 @@
 
 #include <stdint.h>
 
-/* Half-refresh: while non-zero, the driver stops the waveform hold_ms after
-   BUSY drops and cuts the panel supply right there, leaving every pixel part
-   way through its black transition. 0 keeps the normal full refresh. */
-extern __xdata uint16_t panel_hold_ms;
+/* Half-refresh: while non-zero, the driver waits hold * 100 ms after BUSY
+   drops and cuts the panel supply right there, leaving every pixel part way
+   through its black transition. 0 keeps the normal full refresh. One byte
+   times a hundred keeps the whole feature inside a few bytes of ROM, which
+   the OTA build has none to spare. */
+extern __xdata uint8_t panel_hold;
 
 void panel_init(void);
 uint8_t panel_refresh_image(void);
