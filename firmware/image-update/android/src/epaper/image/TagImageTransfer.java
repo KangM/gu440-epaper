@@ -95,6 +95,8 @@ final class TagImageTransfer {
 
     final Operation operation;
     private final byte[] image;
+    /* Milliseconds into the waveform to stop at, 0 for a full refresh. */
+    private final int holdMs;
     private final HistoryEntry entry;
     private final int queryId;
     private long imageCrc;
@@ -105,20 +107,25 @@ final class TagImageTransfer {
     private boolean restarted;
 
     TagImageTransfer(byte[] data) {
-        this(data == null ? Operation.READ : Operation.WRITE, data, null);
+        this(data, 0);
+    }
+
+    TagImageTransfer(byte[] data, int holdMs) {
+        this(data == null ? Operation.READ : Operation.WRITE, data, null, holdMs);
     }
 
     static TagImageTransfer history() {
-        return new TagImageTransfer(Operation.HISTORY, null, null);
+        return new TagImageTransfer(Operation.HISTORY, null, null, 0);
     }
 
     static TagImageTransfer restore(HistoryEntry entry) {
-        return new TagImageTransfer(Operation.RESTORE, null, entry);
+        return new TagImageTransfer(Operation.RESTORE, null, entry, 0);
     }
 
-    private TagImageTransfer(Operation operation, byte[] data, HistoryEntry entry) {
+    private TagImageTransfer(Operation operation, byte[] data, HistoryEntry entry, int holdMs) {
         this.operation = operation;
         this.entry = entry;
+        this.holdMs = Math.max(0, Math.min(30000, holdMs));
         int id = RANDOM.nextInt(0xffff) + 1;
         queryId = entry != null && id == entry.id ? id % 0xffff + 1 : id;
         image = operation == Operation.READ ? new byte[IMAGE_BYTES] : data;
@@ -172,9 +179,13 @@ final class TagImageTransfer {
     }
 
     private void openWrite(NfcA nfc, Progress progress) throws IOException {
-        byte[] data = new byte[6];
+        /* Bytes 6..7 are the half-refresh hold time, byte 8 is the handshake the
+           firmware requires before it will honour them. */
+        byte[] data = new byte[9];
         store32(data, 0, imageCrc);
         store16(data, 4, IMAGE_BYTES);
+        store16(data, 6, holdMs);
+        data[8] = (byte) 0x5a;
         exchangeWhenReady(nfc, makeRequest(OP_BEGIN, imageId, 0, data, 0, data.length), progress);
     }
 

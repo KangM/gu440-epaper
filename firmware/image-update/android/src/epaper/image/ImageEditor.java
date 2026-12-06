@@ -29,6 +29,8 @@ final class ImageEditor {
     private static final int ANGLE_STEPS = 720;
     private static final float MIN_ZOOM = 0.2f;
     private static final float SNAP_DEGREES = 1.5f;
+    private static final int HOLD_STEPS = 490;
+    private static final int HOLD_MS_MAX = 24500;
     private static final float[] SNAP_TARGETS = {-180f, -90f, 0f, 90f, 180f};
 
     static final class Framing {
@@ -37,6 +39,9 @@ final class ImageEditor {
         float y;
         float angle;
         PanelQuantizer.Settings settings = new PanelQuantizer.Settings();
+        /* Write-time setting, not part of the packed image: 0 refreshes fully,
+           anything else stops the waveform early to leave a grey. */
+        int holdMs;
 
         Framing() {
         }
@@ -48,6 +53,7 @@ final class ImageEditor {
                 y = previous.y;
                 angle = previous.angle;
                 settings = new PanelQuantizer.Settings(previous.settings);
+                holdMs = previous.holdMs;
             }
         }
     }
@@ -71,6 +77,7 @@ final class ImageEditor {
     private LinearLayout redRow;
     private TextView thresholdLabel;
     private TextView redLabel;
+    private TextView holdLabel;
 
     ImageEditor(Activity activity, Bitmap source, Framing initial) {
         this.activity = activity;
@@ -278,6 +285,39 @@ final class ImageEditor {
         });
         syncColorControls();
 
+        LinearLayout holdRow = new LinearLayout(activity);
+        holdRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView holdTitle = new TextView(activity);
+        holdTitle.setText("墨色");
+        holdRow.addView(holdTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        SeekBar holdBar = new SeekBar(activity);
+        holdBar.setMax(HOLD_STEPS);
+        holdBar.setProgress(Math.round(framing.holdMs / (float) HOLD_MS_MAX * HOLD_STEPS));
+        holdBar.setContentDescription("写入时提前断电的时刻，越小越浅");
+        holdRow.addView(holdBar, new LinearLayout.LayoutParams(0, dp(45), 1));
+        holdLabel = new TextView(activity);
+        holdLabel.setGravity(Gravity.END);
+        holdLabel.setMinWidth(dp(60));
+        holdRow.addView(holdLabel);
+        content.addView(holdRow);
+        syncHold();
+        holdBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser) {
+                    framing.holdMs = Math.round(value * (float) HOLD_MS_MAX / HOLD_STEPS / 50) * 50;
+                    syncHold();
+                }
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("裁切和颜色")
                 .setView(scroll)
@@ -323,6 +363,11 @@ final class ImageEditor {
 
     private void syncRed() {
         redLabel.setText(String.format(Locale.ROOT, "%d", framing.settings.red));
+    }
+
+    private void syncHold() {
+        holdLabel.setText(framing.holdMs == 0
+                ? "全刷" : String.format(Locale.ROOT, "%.1fs", framing.holdMs / 1000f));
     }
 
     private void addButton(LinearLayout row, String label, Runnable action) {

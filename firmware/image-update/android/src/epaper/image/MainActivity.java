@@ -200,7 +200,8 @@ public final class MainActivity extends Activity {
             }
         });
         read.setOnClickListener(view -> beginScan(new TagImageTransfer(null), null));
-        write.setOnClickListener(view -> beginScan(new TagImageTransfer(displayed), null));
+        write.setOnClickListener(view -> beginScan(
+                new TagImageTransfer(displayed, framing == null ? 0 : framing.holdMs), null));
         history.setOnClickListener(view -> beginScan(TagImageTransfer.history(), null));
         save.setOnClickListener(view -> saveImage());
         cancel.setOnClickListener(view -> endScan(current, "操作已取消。"));

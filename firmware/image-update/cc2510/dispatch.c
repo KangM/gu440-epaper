@@ -1,6 +1,7 @@
 #include "../image_protocol.h"
 #include "dispatch.h"
 #include "image_store.h"
+#include "panel.h"
 #ifdef IMAGE_ENABLE_OTA
 #include "ota.h"
 #endif
@@ -107,6 +108,12 @@ static uint8_t process(const __xdata uint8_t *request, __xdata uint8_t *response
         if (position || get16(data + 4) != IMG_TOTAL_BYTES) {
             return IMG_BAD_ARGUMENT;
         }
+        /* Bytes 6..7 hold a half-refresh time in milliseconds, but only when
+           byte 8 carries the handshake. The radio link and every app built
+           before the grey experiment leave those bytes zero, so they keep the
+           normal full refresh. */
+        panel_hold_ms = (frame_payload >= 9u && data[8] == IMG_HOLD_MAGIC) ?
+                        get16(data + 6) : 0u;
         return image_begin(id, get32(data));
     case IMG_OP_DATA:
         length = block_length(position);

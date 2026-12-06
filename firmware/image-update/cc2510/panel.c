@@ -49,6 +49,10 @@ static uint16_t event_count;
 static uint8_t current_stage;
 static uint8_t last_pins;
 
+/* Set by the image dispatcher from the BEGIN frame. Zero means a normal full
+   refresh; anything else stops the waveform early to leave a grey. */
+__xdata uint16_t panel_hold_ms;
+
 static uint8_t pins(void)
 {
     return (uint8_t)PANEL_BUSY |
@@ -312,6 +316,15 @@ static uint8_t refresh(void)
     }
     if (!wait_busy_level(0, 1000u)) {
         return ERROR_REFRESH_BUSY;
+    }
+    if (panel_hold_ms) {
+        /* Busy low means the waveform has started. Waiting here instead of
+           for BUSY high lets power_cut() pull the supply while the pixels are
+           still moving, so black lands as a dark grey. */
+        stage(0x28);
+        wait_ms(panel_hold_ms);
+        report[15] |= 4u;
+        return REPORT_OK;
     }
     stage(0x26);
     if (!wait_busy_level(1, 45000u)) {
