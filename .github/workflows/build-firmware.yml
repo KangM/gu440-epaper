@@ -27,6 +27,7 @@ env:
     lowpower-5000|build-nfc-lowpower-5000ms|NFC=1 LOWPOWER=1
     lowpower-fd|build-nfc-lowpower-5000ms-fd|NFC=1 LOWPOWER=1 FD_WAKE=1
     capture|build-nfc-capture|NFC=1 RF_CAPTURE=1
+    selftest|build-nfc-selftest|NFC=1 TEST=1
     lowpower-ota|build-nfc-lowpower-5000ms-ota|NFC=1 LOWPOWER=1 OTA=1
 
 jobs:

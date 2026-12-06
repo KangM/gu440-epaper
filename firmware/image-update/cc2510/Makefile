@@ -13,6 +13,10 @@ NFC_OBJECT = $(BUILD)/nfc_transport.rel
 else
 BUILD := build
 endif
+ifeq ($(TEST),1)
+BUILD := $(BUILD)-selftest
+CFLAGS += -DPANEL_SELFTEST
+endif
 ifeq ($(RF_CAPTURE),1)
 BUILD := $(BUILD)-capture
 CFLAGS += -DIMAGE_RF_CAPTURE

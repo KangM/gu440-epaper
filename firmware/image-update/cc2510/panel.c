@@ -313,6 +313,159 @@ static uint8_t soft_reset(void)
     return REPORT_OK;
 }
 
+#ifdef PANEL_SELFTEST
+static void init_report(void);
+
+/* Standalone partial-update experiment. The firmware draws its own pattern, so
+   it needs neither the image store nor the phone, and it leaves an eight band
+   ramp on the glass: band 0 is driven once, band 7 eight times, the bottom four
+   rows are never inked and serve as the white reference.
+
+   The old-frame buffer is held all white for the whole run, so every pass asks
+   for the same white-to-black transition. Bands that are already done read
+   white against white and are left alone. That is the difference between a
+   differential update and a global one: a global waveform clears the glass
+   first and only the last band survives. */
+#define SELFTEST_BANDS 8u
+#define SELFTEST_BAND_ROWS 26u
+
+static uint8_t fill_frame(uint8_t index, uint8_t value)
+{
+    uint8_t row;
+    uint8_t column;
+
+    if (!command(index)) {
+        return 0;
+    }
+    PANEL_DATA_MODE = 1;
+    PANEL_CS_N = 0;
+    for (row = 0; row < IMG_HEIGHT; ++row) {
+        for (column = 0; column < sizeof(row_bytes); ++column) {
+            if (!spi_byte(value)) {
+                PANEL_CS_N = 1;
+                return 0;
+            }
+        }
+    }
+    PANEL_CS_N = 1;
+    return 1;
+}
+
+static uint8_t fill_bands(uint8_t first_band)
+{
+    uint8_t row;
+    uint8_t column;
+    uint8_t band = 0;
+    uint8_t in_band = 0;
+    uint8_t ink;
+
+    if (!command(0x13)) {
+        return 0;
+    }
+    PANEL_DATA_MODE = 1;
+    PANEL_CS_N = 0;
+    for (row = 0; row < IMG_HEIGHT; ++row) {
+        ink = (band < SELFTEST_BANDS && band >= first_band) ? 0xffu : 0x00u;
+        for (column = 0; column < sizeof(row_bytes); ++column) {
+            if (!spi_byte(ink)) {
+                PANEL_CS_N = 1;
+                return 0;
+            }
+        }
+        if (++in_band == SELFTEST_BAND_ROWS) {
+            in_band = 0;
+            ++band;
+        }
+    }
+    PANEL_CS_N = 1;
+    return 1;
+}
+
+static uint8_t selftest_update(uint8_t mode)
+{
+    if (!command_data(0x22, mode, 0, 1) || !command(0x12)) {
+        return ERROR_SPI;
+    }
+    if (!wait_busy_level(0, 2000u)) {
+        return ERROR_REFRESH_BUSY;
+    }
+    if (!wait_busy_level(1, 60000u)) {
+        return ERROR_REFRESH_READY;
+    }
+    return REPORT_OK;
+}
+
+uint8_t panel_selftest(void)
+{
+    uint8_t pass;
+    uint8_t status;
+
+    elapsed_ms = 0;
+    event_count = 0;
+    init_report();
+    power_reset();
+    status = soft_reset();
+    if (status != REPORT_OK) {
+        power_cut();
+        report[6] = status;
+        return 0;
+    }
+
+    stage(0x22);
+    if (!command_data(0xe5, 0x19, 0, 1) || !command_data(0xe0, 0x02, 0, 1) ||
+        !command_data(0x00, 0xdf, 0x8d, 2)) {
+        status = ERROR_SPI;
+        goto finish;
+    }
+
+    stage(0x23);
+    if (!command(0x04)) {
+        status = ERROR_SPI;
+        goto finish;
+    }
+    wait_ms(5);
+    if (!wait_busy_level(1, 2000u)) {
+        status = ERROR_BOOST;
+        goto finish;
+    }
+
+    /* Start from a clean white screen using the ordinary full waveform. */
+    stage(0x24);
+    if (!fill_frame(0x10, 0x00) || !fill_frame(0x13, 0x00)) {
+        status = ERROR_SPI;
+        goto finish;
+    }
+    status = selftest_update(0xc7);
+    if (status != REPORT_OK) {
+        goto finish;
+    }
+
+    if (!fill_frame(0x10, 0x00)) {
+        status = ERROR_SPI;
+        goto finish;
+    }
+
+    for (pass = 0; pass < SELFTEST_BANDS; ++pass) {
+        stage((uint8_t)(0x40u + pass));
+        if (!fill_bands(pass)) {
+            status = ERROR_SPI;
+            goto finish;
+        }
+        status = selftest_update(0xcc);
+        if (status != REPORT_OK) {
+            goto finish;
+        }
+    }
+    status = REPORT_OK;
+
+finish:
+    report[14] = current_stage;
+    power_cut();
+    report[6] = status;
+    return status == REPORT_OK;
+}
+#endif
+
 static uint8_t refresh(void)
 {
     uint8_t reset_status = soft_reset();

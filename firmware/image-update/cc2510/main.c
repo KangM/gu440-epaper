@@ -143,6 +143,12 @@ void main(void)
         for (;;) {
         }
     }
+#ifdef PANEL_SELFTEST
+    /* The experiment owns the glass until the next power cycle. */
+    panel_selftest();
+    for (;;) {
+    }
+#endif
 #ifdef IMAGE_ENABLE_OTA
     ota_trial_feed();
 #endif

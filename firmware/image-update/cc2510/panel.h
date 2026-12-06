@@ -14,5 +14,8 @@ extern __xdata uint8_t panel_hold;
 
 void panel_init(void);
 uint8_t panel_refresh_image(void);
+#ifdef PANEL_SELFTEST
+uint8_t panel_selftest(void);
+#endif
 
 #endif
