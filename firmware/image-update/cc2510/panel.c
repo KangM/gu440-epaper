@@ -50,19 +50,19 @@ static uint8_t current_stage;
 static uint8_t last_pins;
 
 /* Panel setting register, the two bytes the COG expects after command 0x00.
-   Bit 5 picks where the waveform comes from: clear reads the OTP, set reads the
-   five LUT registers at 0x20..0x24. Bit 4 drops the red plane and runs the
-   black/white waveform alone.
+   The factory pair for this BWR panel is 0xcf 0x8d, which is what the shop
+   firmware writes and what we keep for normal use. Bit 5 picks where the
+   waveform comes from: clear reads the OTP, set reads the five LUT registers at
+   0x20..0x24. Bit 4 drops the red plane.
 
-   The factory pair is 0xcf 0x8d, "OTP, three colours". Raising bit 5 alone
-   (0xef) did reach the COG -- the picture changed -- but with the LUT registers
-   still holding their reset value of zero it drove the red plane into faint
-   lines, so the register path is open yet needs a full waveform before it is
-   useful. What we try next is the cheap end of that: keep the OTP waveform,
-   drop the red plane (0xdf) and ask the controller for a partial update. */
+   Experiments done so far: raising bit 5 alone (0xef) with the LUT registers
+   still at their zero reset value drove the red plane into faint lines, so the
+   register path is open; raising bit 4 alone (0xdf) gave the black/white
+   waveform, which finishes far sooner than the tri-colour one but is still
+   global. Register LUTs are the only way to a waveform that stops part way. */
 
 #ifndef PANEL_PSR1
-#define PANEL_PSR1 0xdf
+#define PANEL_PSR1 0xcf
 #endif
 #ifndef PANEL_PSR2
 #define PANEL_PSR2 0x8d
@@ -72,7 +72,7 @@ static uint8_t last_pins;
    0xcc asks for display mode 2, where the controller compares the frame in RAM
    with the one already on screen and drives only the pixels that differ. */
 #ifndef PANEL_UPDATE
-#define PANEL_UPDATE 0xcc
+#define PANEL_UPDATE 0xc7
 #endif
 
 /* Set by the image dispatcher from the BEGIN frame. Zero means a normal full
@@ -316,18 +316,36 @@ static uint8_t soft_reset(void)
 #ifdef PANEL_SELFTEST
 static void init_report(void);
 
-/* Standalone partial-update experiment. The firmware draws its own pattern, so
-   it needs neither the image store nor the phone, and it leaves an eight band
-   ramp on the glass: band 0 is driven once, band 7 eight times, the bottom four
-   rows are never inked and serve as the white reference.
+/* Standalone register-LUT experiment. The firmware draws its own pattern, so it
+   needs neither the image store nor the phone, and it leaves an eight band ramp
+   on the glass.
 
-   The old-frame buffer is held all white for the whole run, so every pass asks
-   for the same white-to-black transition. Bands that are already done read
-   white against white and are left alone. That is the difference between a
-   differential update and a global one: a global waveform clears the glass
-   first and only the last band survives. */
+   The waveform is ours, not the OTP's. Five LUT tables of six bytes per group:
+   level, four phase lengths, repeat count. Level 0x00 is ground, so a table with
+   level 0x00 never moves anything. The two tables that move charge are the ones
+   for the transitions into ink: 0x80 on one, 0x40 on the other. Which of the two
+   is "white to black" differs between the tri-colour and the monochrome map, so
+   both carry the same phase length and it does not matter.
+
+   A phase is counted in frames of about 10 ms, so a table with Tx = 0x20 holds
+   the pixel for roughly 320 ms, which is what GxEPD2 uses as a whole partial
+   refresh. Anything shorter pushes the particle part of the way and stops, and
+   that is the grey.
+
+   The run: rows 0..3 are inked by the ordinary OTP full refresh and never
+   touched again, so they are a true black reference. Then eight passes; pass k
+   inks bands 0..k, each pass with a longer phase than the last. A band stops
+   being written as white the moment it is inked, so no pass ever asks for a
+   black-to-white transition and nothing already laid down is erased. Whether the
+   charge piles up per pass or only the last drive counts, the ramp stays
+   monotone, and the bottom eight rows stay white as the other reference. */
 #define SELFTEST_BANDS 8u
-#define SELFTEST_BAND_ROWS 26u
+#define SELFTEST_BAND_ROWS 25u
+#define SELFTEST_TOP_ROWS 4u
+#define SELFTEST_TX_MIN 0x04u
+#define SELFTEST_TX_STEP 0x04u
+#define SELFTEST_PSR_OTP 0xcfu
+#define SELFTEST_PSR_REG 0xffu
 
 static uint8_t fill_frame(uint8_t index, uint8_t value)
 {
@@ -351,34 +369,73 @@ static uint8_t fill_frame(uint8_t index, uint8_t value)
     return 1;
 }
 
-static uint8_t fill_bands(uint8_t first_band)
+/* Ink rows 0..3 and bands 0..last_band into the black frame. Rows past the ramp
+   stay white, which is the reference the eye needs to judge the ramp by. */
+static uint8_t fill_pattern(uint8_t last_band)
 {
     uint8_t row;
     uint8_t column;
-    uint8_t band = 0;
-    uint8_t in_band = 0;
     uint8_t ink;
+    uint8_t band;
 
-    if (!command(0x13)) {
+    if (!command(0x10)) {
         return 0;
     }
     PANEL_DATA_MODE = 1;
     PANEL_CS_N = 0;
     for (row = 0; row < IMG_HEIGHT; ++row) {
-        ink = (band < SELFTEST_BANDS && band >= first_band) ? 0xffu : 0x00u;
+        if (row < SELFTEST_TOP_ROWS) {
+            ink = 0xffu;
+        } else if (row >= SELFTEST_TOP_ROWS + SELFTEST_BANDS * SELFTEST_BAND_ROWS) {
+            ink = 0x00u;
+        } else {
+            band = (uint8_t)((row - SELFTEST_TOP_ROWS) / SELFTEST_BAND_ROWS);
+            ink = (band <= last_band) ? 0xffu : 0x00u;
+        }
         for (column = 0; column < sizeof(row_bytes); ++column) {
             if (!spi_byte(ink)) {
                 PANEL_CS_N = 1;
                 return 0;
             }
         }
-        if (++in_band == SELFTEST_BAND_ROWS) {
-            in_band = 0;
-            ++band;
+    }
+    PANEL_CS_N = 1;
+    return 1;
+}
+
+/* One LUT table: group zero is ours, every other group stays zero. Command 0x20
+   takes 44 bytes because it holds one more group than the other four. */
+static uint8_t send_lut(uint8_t index, uint8_t level, uint8_t tx, uint8_t total)
+{
+    uint8_t sent;
+
+    if (!command(index)) {
+        return 0;
+    }
+    PANEL_DATA_MODE = 1;
+    PANEL_CS_N = 0;
+    if (!spi_byte(level) || !spi_byte(tx) || !spi_byte(0x01u) ||
+        !spi_byte(0x00u) || !spi_byte(0x00u) || !spi_byte(0x01u)) {
+        PANEL_CS_N = 1;
+        return 0;
+    }
+    for (sent = 6u; sent < total; ++sent) {
+        if (!spi_byte(0x00u)) {
+            PANEL_CS_N = 1;
+            return 0;
         }
     }
     PANEL_CS_N = 1;
     return 1;
+}
+
+static uint8_t send_luts(uint8_t tx)
+{
+    return send_lut(0x20, 0x00, tx, 44) &&
+           send_lut(0x21, 0x00, tx, 42) &&
+           send_lut(0x22, 0x80, tx, 42) &&
+           send_lut(0x23, 0x40, tx, 42) &&
+           send_lut(0x24, 0x00, tx, 42);
 }
 
 static uint8_t selftest_update(uint8_t mode)
@@ -398,6 +455,7 @@ static uint8_t selftest_update(uint8_t mode)
 uint8_t panel_selftest(void)
 {
     uint8_t pass;
+    uint8_t tx;
     uint8_t status;
 
     elapsed_ms = 0;
@@ -413,7 +471,7 @@ uint8_t panel_selftest(void)
 
     stage(0x22);
     if (!command_data(0xe5, 0x19, 0, 1) || !command_data(0xe0, 0x02, 0, 1) ||
-        !command_data(0x00, 0xdf, 0x8d, 2)) {
+        !command_data(0x00, SELFTEST_PSR_OTP, PANEL_PSR2, 2)) {
         status = ERROR_SPI;
         goto finish;
     }
@@ -429,9 +487,10 @@ uint8_t panel_selftest(void)
         goto finish;
     }
 
-    /* Start from a clean white screen using the ordinary full waveform. */
+    /* First pass uses the ordinary OTP waveform and inks nothing but the four
+       reference rows, so the glass starts clean and true black is on record. */
     stage(0x24);
-    if (!fill_frame(0x10, 0x00) || !fill_frame(0x13, 0x00)) {
+    if (!fill_pattern(SELFTEST_BANDS) || !fill_frame(0x13, 0x00)) {
         status = ERROR_SPI;
         goto finish;
     }
@@ -440,14 +499,16 @@ uint8_t panel_selftest(void)
         goto finish;
     }
 
-    if (!fill_frame(0x10, 0x00)) {
+    stage(0x25);
+    if (!command_data(0x00, SELFTEST_PSR_REG, PANEL_PSR2, 2)) {
         status = ERROR_SPI;
         goto finish;
     }
 
     for (pass = 0; pass < SELFTEST_BANDS; ++pass) {
+        tx = (uint8_t)(SELFTEST_TX_MIN + pass * SELFTEST_TX_STEP);
         stage((uint8_t)(0x40u + pass));
-        if (!fill_bands(pass)) {
+        if (!send_luts(tx) || !fill_pattern(pass) || !fill_frame(0x13, 0x00)) {
             status = ERROR_SPI;
             goto finish;
         }
