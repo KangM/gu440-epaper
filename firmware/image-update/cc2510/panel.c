@@ -51,7 +51,11 @@ static uint8_t last_pins;
 
 /* Set by the image dispatcher from the BEGIN frame. Zero means a normal full
    refresh; anything else stops the waveform early to leave a grey. */
+/* The OTA build has no spare ROM under SDCC 4.0.0, so the half refresh is
+   compiled out there. The build that ships to the tag over NFC keeps it. */
+#ifndef IMAGE_ENABLE_OTA
 __xdata uint8_t panel_hold;
+#endif
 
 static uint8_t pins(void)
 {
@@ -317,6 +321,7 @@ static uint8_t refresh(void)
     if (!wait_busy_level(0, 1000u)) {
         return ERROR_REFRESH_BUSY;
     }
+#ifndef IMAGE_ENABLE_OTA
     if (panel_hold) {
         /* Busy low means the waveform has started. Waiting here instead of
            for BUSY high lets power_cut() pull the supply while the pixels are
@@ -329,6 +334,7 @@ static uint8_t refresh(void)
         report[15] |= 4u;
         return REPORT_OK;
     }
+#endif
     stage(0x26);
     if (!wait_busy_level(1, 45000u)) {
         return ERROR_REFRESH_READY;

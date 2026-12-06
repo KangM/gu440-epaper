@@ -8,7 +8,9 @@
    through its black transition. 0 keeps the normal full refresh. One byte
    times a hundred keeps the whole feature inside a few bytes of ROM, which
    the OTA build has none to spare. */
+#ifndef IMAGE_ENABLE_OTA
 extern __xdata uint8_t panel_hold;
+#endif
 
 void panel_init(void);
 uint8_t panel_refresh_image(void);
