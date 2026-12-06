@@ -161,7 +161,7 @@ final class PanelImage {
     }
 
     static byte[] encodeCrop(Bitmap source, float zoom, float offsetX, float offsetY,
-                             float angle, PanelQuantizer.Mode mode) {
+                             float angle, PanelQuantizer.Settings settings) {
         float scale = fitScale(source) * zoom;
         float width = source.getWidth() * scale;
         float height = source.getHeight() * scale;
@@ -178,7 +178,7 @@ final class PanelImage {
         int[] samples = new int[WIDTH * HEIGHT];
         frame.getPixels(samples, 0, WIDTH, 0, 0, WIDTH, HEIGHT);
         frame.recycle();
-        return PanelQuantizer.pack(samples, mode);
+        return PanelQuantizer.pack(samples, settings);
     }
 
     private static void validate(byte[] image) {

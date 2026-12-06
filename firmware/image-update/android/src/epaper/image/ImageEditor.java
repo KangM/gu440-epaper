@@ -36,7 +36,7 @@ final class ImageEditor {
         float x;
         float y;
         float angle;
-        PanelQuantizer.Mode mode = PanelQuantizer.Mode.TRICOLOR;
+        PanelQuantizer.Settings settings = new PanelQuantizer.Settings();
 
         Framing() {
         }
@@ -47,7 +47,7 @@ final class ImageEditor {
                 x = previous.x;
                 y = previous.y;
                 angle = previous.angle;
-                mode = previous.mode;
+                settings = new PanelQuantizer.Settings(previous.settings);
             }
         }
     }
@@ -66,6 +66,11 @@ final class ImageEditor {
     private TextView zoomLabel;
     private SeekBar angleBar;
     private TextView angleLabel;
+    private LinearLayout ditherRow;
+    private LinearLayout thresholdRow;
+    private LinearLayout redRow;
+    private TextView thresholdLabel;
+    private TextView redLabel;
 
     ImageEditor(Activity activity, Bitmap source, Framing initial) {
         this.activity = activity;
@@ -163,22 +168,17 @@ final class ImageEditor {
         content.addView(turnRow);
 
         PanelQuantizer.Mode[] modes = PanelQuantizer.Mode.values();
-        String[] labels = new String[modes.length];
+        String[] modeLabels = new String[modes.length];
         for (int i = 0; i < modes.length; ++i) {
-            labels[i] = modes[i].label;
+            modeLabels[i] = modes[i].label;
         }
-        Spinner palette = new Spinner(activity, Spinner.MODE_DROPDOWN);
+        Spinner palette = spinner(modeLabels, framing.settings.mode.ordinal());
         palette.setContentDescription("图像颜色模式");
-        ArrayAdapter<String> choices = new ArrayAdapter<>(activity,
-                android.R.layout.simple_spinner_item, labels);
-        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        palette.setAdapter(choices);
-        palette.setSelection(framing.mode.ordinal());
         palette.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                framing.mode = modes[position];
-                preview.update();
+                framing.settings.mode = modes[position];
+                syncColorControls();
             }
 
             @Override public void onNothingSelected(AdapterView<?> parent) {
@@ -186,6 +186,97 @@ final class ImageEditor {
         });
         content.addView(palette, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(45)));
+
+        PanelQuantizer.Dither[] dithers = PanelQuantizer.Dither.values();
+        String[] ditherLabels = new String[dithers.length];
+        for (int i = 0; i < dithers.length; ++i) {
+            ditherLabels[i] = dithers[i].label;
+        }
+        Spinner grain = spinner(ditherLabels, framing.settings.dither.ordinal());
+        grain.setContentDescription("灰度网点算法");
+        grain.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                framing.settings.dither = dithers[position];
+                preview.update();
+            }
+
+            @Override public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        ditherRow = new LinearLayout(activity);
+        ditherRow.addView(grain, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(45)));
+        content.addView(ditherRow);
+
+        thresholdRow = new LinearLayout(activity);
+        thresholdRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView thresholdTitle = new TextView(activity);
+        thresholdTitle.setText("阈值");
+        thresholdRow.addView(thresholdTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        SeekBar thresholdBar = new SeekBar(activity);
+        thresholdBar.setMax(100);
+        thresholdBar.setProgress(framing.settings.threshold);
+        thresholdBar.setContentDescription("黑白阈值，越大越黑");
+        thresholdRow.addView(thresholdBar, new LinearLayout.LayoutParams(0, dp(45), 1));
+        thresholdLabel = new TextView(activity);
+        thresholdLabel.setGravity(Gravity.END);
+        thresholdLabel.setMinWidth(dp(56));
+        thresholdRow.addView(thresholdLabel);
+        content.addView(thresholdRow);
+        syncThreshold();
+        thresholdBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser) {
+                    framing.settings.threshold = value;
+                    syncThreshold();
+                    preview.update();
+                }
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+
+        redRow = new LinearLayout(activity);
+        redRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView redTitle = new TextView(activity);
+        redTitle.setText("红色");
+        redRow.addView(redTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        SeekBar redBar = new SeekBar(activity);
+        redBar.setMax(100);
+        redBar.setProgress(framing.settings.red);
+        redBar.setContentDescription("红色灵敏度，越大红色区域越多");
+        redRow.addView(redBar, new LinearLayout.LayoutParams(0, dp(45), 1));
+        redLabel = new TextView(activity);
+        redLabel.setGravity(Gravity.END);
+        redLabel.setMinWidth(dp(56));
+        redRow.addView(redLabel);
+        content.addView(redRow);
+        syncRed();
+        redBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser) {
+                    framing.settings.red = value;
+                    syncRed();
+                    preview.update();
+                }
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+        syncColorControls();
 
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("裁切和颜色")
@@ -201,7 +292,37 @@ final class ImageEditor {
 
     private byte[] encode() {
         return PanelImage.encodeCrop(source, framing.zoom, framing.x, framing.y,
-                framing.angle, framing.mode);
+                framing.angle, framing.settings);
+    }
+
+    private Spinner spinner(String[] labels, int selection) {
+        Spinner view = new Spinner(activity, Spinner.MODE_DROPDOWN);
+        ArrayAdapter<String> choices = new ArrayAdapter<>(activity,
+                android.R.layout.simple_spinner_item, labels);
+        choices.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        view.setAdapter(choices);
+        view.setSelection(selection);
+        return view;
+    }
+
+    private void syncColorControls() {
+        if (ditherRow == null || thresholdRow == null || redRow == null) {
+            return;
+        }
+        boolean dither = framing.settings.mode.dither;
+        ditherRow.setVisibility(dither ? View.VISIBLE : View.GONE);
+        thresholdRow.setVisibility(dither ? View.VISIBLE : View.GONE);
+        redRow.setVisibility(dither && framing.settings.mode.red ? View.VISIBLE : View.GONE);
+        preview.update();
+    }
+
+    private void syncThreshold() {
+        thresholdLabel.setText(String.format(Locale.ROOT, "%d",
+                128 + framing.settings.bias()));
+    }
+
+    private void syncRed() {
+        redLabel.setText(String.format(Locale.ROOT, "%d", framing.settings.red));
     }
 
     private void addButton(LinearLayout row, String label, Runnable action) {
