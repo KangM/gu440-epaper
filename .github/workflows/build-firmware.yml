@@ -60,7 +60,14 @@ jobs:
             local label="$1" dir="$2" args="$3"
             echo "::group::cc2510 $label  (make $args)"
             # shellcheck disable=SC2086
-            make $args
+            if ! make $args 2>&1 | tee "/tmp/cc2510-$label.log"; then
+              # 失败时把真正的报错抬到 annotation，日志页需要登录才能看。
+              tail -25 "/tmp/cc2510-$label.log"
+              grep -iE "error|exceed|overflow|undefined" "/tmp/cc2510-$label.log" |
+                head -5 | while IFS= read -r line; do echo "::error::cc2510 $label: $line"; done
+              echo "::endgroup::"
+              return 1
+            fi
             if [ ! -f "$dir/receiver.hex" ]; then
               echo "::error::missing $dir/receiver.hex"
               return 1
@@ -166,7 +173,14 @@ jobs:
             local label="$1" dir="$2" args="$3"
             echo "::group::cc2510 $label  (make $args)"
             # shellcheck disable=SC2086
-            make $args
+            if ! make $args 2>&1 | tee "/tmp/cc2510-$label.log"; then
+              # 失败时把真正的报错抬到 annotation，日志页需要登录才能看。
+              tail -25 "/tmp/cc2510-$label.log"
+              grep -iE "error|exceed|overflow|undefined" "/tmp/cc2510-$label.log" |
+                head -5 | while IFS= read -r line; do echo "::error::cc2510 $label: $line"; done
+              echo "::endgroup::"
+              return 1
+            fi
             if [ ! -f "$dir/receiver.hex" ]; then
               echo "::error::missing $dir/receiver.hex"
               return 1
