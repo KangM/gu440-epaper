@@ -9,8 +9,8 @@ __sbit __at (0x80) BENCH_PANEL_POWER_N;
 /* UART-free transport check. Observe the packet and reply over the same CC
    debug path used for the existing GU440 probes. No panel, radio or Flash writes. */
 volatile __xdata __at (0xf100) uint8_t nfc_bench_report[80];
-static __xdata uint8_t request[IMG_FRAME_BYTES];
-static __xdata uint8_t reply[IMG_FRAME_BYTES];
+static __xdata uint8_t request[NFC_FRAME_BYTES];
+static __xdata uint8_t reply[NFC_FRAME_BYTES];
 
 static void seal_reply(void)
 {

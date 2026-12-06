@@ -35,8 +35,8 @@ __xdata __at (0xf094) static volatile uint16_t bad_frames;
 __xdata __at (0xf0a0) static uint8_t request[IMG_FRAME_BYTES];
 __xdata __at (0xf0c0) static uint8_t reply[IMG_FRAME_BYTES];
 #ifdef IMAGE_ENABLE_NFC
-static __xdata uint8_t nfc_request[IMG_FRAME_BYTES];
-static __xdata uint8_t nfc_response[IMG_FRAME_BYTES];
+static __xdata uint8_t nfc_request[NFC_FRAME_BYTES];
+static __xdata uint8_t nfc_response[NFC_FRAME_BYTES];
 #endif
 static uint32_t last_stage;
 static uint32_t commit_at;
@@ -91,9 +91,10 @@ static void capture_request(void)
 }
 #endif
 
-static uint8_t dispatch(const __xdata uint8_t *input, __xdata uint8_t *output)
+static uint8_t dispatch_sized(const __xdata uint8_t *input, __xdata uint8_t *output,
+                              uint8_t payload_bytes, uint8_t crc_offset)
 {
-    if (!image_dispatch(input, output)) {
+    if (!image_dispatch_sized(input, output, payload_bytes, crc_offset)) {
         ++bad_frames;
         return 0;
     }
@@ -113,6 +114,11 @@ static uint8_t dispatch(const __xdata uint8_t *input, __xdata uint8_t *output)
         }
     }
     return 1;
+}
+
+static uint8_t dispatch(const __xdata uint8_t *input, __xdata uint8_t *output)
+{
+    return dispatch_sized(input, output, IMG_PAYLOAD_BYTES, IMG_CRC_OFFSET);
 }
 
 void main(void)
@@ -181,7 +187,8 @@ void main(void)
 #ifdef IMAGE_ENABLE_OTA
                 nfc_request[IMG_OP_OFFSET] < IMG_OP_FW_BEGIN &&
 #endif
-                dispatch(nfc_request, nfc_response)) {
+                dispatch_sized(nfc_request, nfc_response,
+                               nfc_payload_bytes(), nfc_crc_offset())) {
                 nfc_reply(nfc_response);
             }
         }

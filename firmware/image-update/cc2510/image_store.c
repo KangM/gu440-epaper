@@ -36,7 +36,7 @@ __sfr __at (0xC7) FLASH_MEMCTR;
 #define SLOT_MAGIC 0x31474d49UL /* "IMG1", stored little-endian. */
 
 static const __code uint8_t refresh_magic[2] = {0xa5, 0x5a};
-static __xdata uint8_t verify_buffer[IMG_PAYLOAD_BYTES];
+static __xdata uint8_t verify_buffer[IMG_PAYLOAD_MAX];
 
 struct image_record {
     uint32_t generation;
@@ -604,7 +604,7 @@ uint8_t image_data(uint16_t id, uint16_t offset,
     uint16_t address;
     uint8_t status;
     if (!id || !length || (offset & 1u) || (length & 1u) ||
-        length > IMG_PAYLOAD_BYTES || offset > IMG_TOTAL_BYTES - length) {
+        length > IMG_PAYLOAD_MAX || offset > IMG_TOTAL_BYTES - length) {
         return IMG_BAD_ARGUMENT;
     }
     if (active.id == id) {

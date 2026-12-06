@@ -11,8 +11,11 @@ import java.util.zip.CRC32;
 
 final class TagImageTransfer {
     static final int IMAGE_BYTES = 5512;
-    static final int BLOCK_BYTES = 20;
-    private static final int FRAME_BYTES = 32;
+    /* The NTAG I²C mailbox is 64 bytes, so one frame can carry a 52-byte slice:
+       10 header bytes plus a 2-byte CRC leave the rest for payload. */
+    static final int BLOCK_BYTES = 52;
+    private static final int FRAME_BYTES = 64;
+    private static final int CRC_INDEX = FRAME_BYTES - 2;
     private static final int MAILBOX_BYTES = 64;
     private static final int REQUIRED_TRANSCEIVE = 67;
     private static final int OP_BEGIN = 1;
@@ -35,6 +38,11 @@ final class TagImageTransfer {
     private static final int FRAME_TIMEOUT_MS = 1150;
     private static final int FLASH_TIMEOUT_MS = 4000;
     private static final int FRAME_TRIES = 3;
+    /* Reading 64 bytes over the 50 kHz I²C side plus a NOR page program takes
+       roughly 25 ms. Waiting that out beats re-reading the status registers
+       four times through the NFC stack. */
+    private static final int SETTLE_MS = 26;
+    private static final int POLL_MS = 6;
     private static final int HISTORY_LIMIT = 3;
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final byte[] REQUEST_MAGIC = {'E', 'P', 'D', '1'};
@@ -272,6 +280,7 @@ final class TagImageTransfer {
             long deadline = SystemClock.elapsedRealtime() +
                     (waitingForWake ? WAKE_TIMEOUT_MS : timeout);
             boolean sent = false;
+            int settle = POLL_MS;
             while (SystemClock.elapsedRealtime() < deadline) {
                 assertActive(progress);
                 byte[] reply = null;
@@ -289,6 +298,7 @@ final class TagImageTransfer {
                         // An IOException at this point does not prove the write failed.
                         // Look for the reply before retrying this exact frame.
                         sent = true;
+                        settle = SETTLE_MS;
                         byte[] ack = nfc.transceive(writeCommand);
                         if (ack.length != 0 && (ack.length != 1 || (ack[0] & 0x0f) != 0x0a)) {
                             lastError = new IOException("NFC 端未确认 SRAM 写入。");
@@ -308,7 +318,8 @@ final class TagImageTransfer {
                     }
                     return reply;
                 }
-                SystemClock.sleep(6);
+                SystemClock.sleep(settle);
+                settle = POLL_MS;
             }
             if (waitingForWake) {
                 throw new IOException("等待价签唤醒超时，请保持贴近已供电的价签。", lastError);
@@ -338,7 +349,7 @@ final class TagImageTransfer {
         store16(frame, 6, id);
         store16(frame, 8, position);
         System.arraycopy(data, start, frame, 10, count);
-        store16(frame, 30, crc16(frame));
+        store16(frame, CRC_INDEX, crc16(frame));
         return frame;
     }
 
@@ -349,7 +360,7 @@ final class TagImageTransfer {
             }
         }
         if (reply[4] != request[4] || read16(reply, 6) != read16(request, 6) ||
-            read16(reply, 8) != read16(request, 8) || read16(reply, 30) != crc16(reply)) {
+            read16(reply, 8) != read16(request, 8) || read16(reply, CRC_INDEX) != crc16(reply)) {
             return false;
         }
         for (int i = FRAME_BYTES; i < MAILBOX_BYTES; ++i) {
@@ -362,7 +373,7 @@ final class TagImageTransfer {
 
     private static int crc16(byte[] frame) {
         int crc = 0xffff;
-        for (int i = 0; i < 30; ++i) {
+        for (int i = 0; i < CRC_INDEX; ++i) {
             crc ^= (frame[i] & 0xff) << 8;
             for (int bit = 0; bit < 8; ++bit) {
                 crc = ((crc << 1) ^ ((crc & 0x8000) != 0 ? 0x1021 : 0)) & 0xffff;

@@ -161,7 +161,7 @@ final class PanelImage {
     }
 
     static byte[] encodeCrop(Bitmap source, float zoom, float offsetX, float offsetY,
-                             boolean rotated, PanelQuantizer.Mode mode) {
+                             float angle, PanelQuantizer.Mode mode) {
         float scale = fitScale(source) * zoom;
         float width = source.getWidth() * scale;
         float height = source.getHeight() * scale;
@@ -171,8 +171,8 @@ final class PanelImage {
                 centerX + width * 0.5f, centerY + height * 0.5f);
         Bitmap frame = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(frame);
-        if (rotated) {
-            canvas.rotate(180, centerX, centerY);
+        if (angle != 0f) {
+            canvas.rotate(angle, centerX, centerY);
         }
         canvas.drawBitmap(source, null, destination, new Paint(Paint.FILTER_BITMAP_FLAG));
         int[] samples = new int[WIDTH * HEIGHT];

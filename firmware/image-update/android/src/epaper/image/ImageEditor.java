@@ -26,13 +26,16 @@ final class ImageEditor {
     private static final int WIDTH = PanelImage.WIDTH;
     private static final int HEIGHT = PanelImage.HEIGHT;
     private static final int ZOOM_STEPS = 500;
-    private static final float MIN_ZOOM = 0.25f;
+    private static final int ANGLE_STEPS = 720;
+    private static final float MIN_ZOOM = 0.2f;
+    private static final float SNAP_DEGREES = 1.5f;
+    private static final float[] SNAP_TARGETS = {-180f, -90f, 0f, 90f, 180f};
 
     static final class Framing {
         float zoom = 1;
         float x;
         float y;
-        boolean rotated;
+        float angle;
         PanelQuantizer.Mode mode = PanelQuantizer.Mode.TRICOLOR;
 
         Framing() {
@@ -43,7 +46,7 @@ final class ImageEditor {
                 zoom = previous.zoom;
                 x = previous.x;
                 y = previous.y;
-                rotated = previous.rotated;
+                angle = previous.angle;
                 mode = previous.mode;
             }
         }
@@ -61,6 +64,8 @@ final class ImageEditor {
     private CropPreview preview;
     private SeekBar zoomBar;
     private TextView zoomLabel;
+    private SeekBar angleBar;
+    private TextView angleLabel;
 
     ImageEditor(Activity activity, Bitmap source, Framing initial) {
         this.activity = activity;
@@ -86,7 +91,7 @@ final class ImageEditor {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(height)));
 
         TextView gestures = new TextView(activity);
-        gestures.setText("拖动裁切 · 双指缩放");
+        gestures.setText("拖动裁切 · 双指缩放 · 双指旋转");
         gestures.setGravity(Gravity.CENTER);
         content.addView(gestures);
 
@@ -121,11 +126,41 @@ final class ImageEditor {
         LinearLayout framingRow = new LinearLayout(activity);
         addButton(framingRow, "适应", () -> center(1));
         addButton(framingRow, "铺满", () -> center(fillZoom));
-        addButton(framingRow, "旋转 180°", () -> {
-            framing.rotated = !framing.rotated;
-            preview.update();
-        });
         content.addView(framingRow);
+
+        LinearLayout angleRow = new LinearLayout(activity);
+        angleRow.setGravity(Gravity.CENTER_VERTICAL);
+        angleBar = new SeekBar(activity);
+        angleBar.setMax(ANGLE_STEPS);
+        angleBar.setContentDescription("旋转角度");
+        angleRow.addView(angleBar, new LinearLayout.LayoutParams(0, dp(45), 1));
+        angleLabel = new TextView(activity);
+        angleLabel.setGravity(Gravity.END);
+        angleLabel.setMinWidth(dp(60));
+        angleRow.addView(angleLabel);
+        content.addView(angleRow);
+        syncAngle();
+        angleBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser) {
+                    snapTo(angleOf(value));
+                }
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+
+        LinearLayout turnRow = new LinearLayout(activity);
+        addButton(turnRow, "−90°", () -> snapTo(framing.angle - 90f));
+        addButton(turnRow, "0°", () -> snapTo(0f));
+        addButton(turnRow, "+90°", () -> snapTo(framing.angle + 90f));
+        addButton(turnRow, "180°", () -> snapTo(180f));
+        content.addView(turnRow);
 
         PanelQuantizer.Mode[] modes = PanelQuantizer.Mode.values();
         String[] labels = new String[modes.length];
@@ -166,7 +201,7 @@ final class ImageEditor {
 
     private byte[] encode() {
         return PanelImage.encodeCrop(source, framing.zoom, framing.x, framing.y,
-                framing.rotated, framing.mode);
+                framing.angle, framing.mode);
     }
 
     private void addButton(LinearLayout row, String label, Runnable action) {
@@ -183,6 +218,48 @@ final class ImageEditor {
         framing.y = 0;
         syncZoom();
         preview.update();
+    }
+
+    private static float normalizeAngle(float angle) {
+        float wrapped = angle % 360f;
+        if (wrapped > 180f) {
+            wrapped -= 360f;
+        } else if (wrapped <= -180f) {
+            wrapped += 360f;
+        }
+        return wrapped;
+    }
+
+    private static float angleOf(int progress) {
+        return (progress - ANGLE_STEPS * 0.5f) * (180f / (ANGLE_STEPS * 0.5f));
+    }
+
+    private static int progressOf(float angle) {
+        return Math.round(angle * (ANGLE_STEPS * 0.5f) / 180f + ANGLE_STEPS * 0.5f);
+    }
+
+    /* Buttons and the slider latch onto the quarter turns; the two-finger
+       gesture does not, so a hand-held twist is never pulled away. */
+    private void snapTo(float angle) {
+        float value = normalizeAngle(angle);
+        for (float target : SNAP_TARGETS) {
+            if (Math.abs(value - target) <= SNAP_DEGREES) {
+                value = target;
+                break;
+            }
+        }
+        rotateTo(value);
+    }
+
+    private void rotateTo(float angle) {
+        framing.angle = normalizeAngle(angle);
+        syncAngle();
+        preview.update();
+    }
+
+    private void syncAngle() {
+        angleBar.setProgress(progressOf(framing.angle));
+        angleLabel.setText(String.format(Locale.ROOT, "%d°", Math.round(framing.angle)));
     }
 
     private void scaleTo(float zoom, float oldX, float oldY, float newX, float newY) {
@@ -215,6 +292,7 @@ final class ImageEditor {
         private boolean dragged;
         private float lastX;
         private float lastY;
+        private float lastTwist;
 
         CropPreview(Context context) {
             super(context);
@@ -282,6 +360,18 @@ final class ImageEditor {
             return (viewY - window.centerY()) * HEIGHT / window.height();
         }
 
+        private float twistOf(MotionEvent event) {
+            double dx = event.getX(1) - event.getX(0);
+            double dy = event.getY(1) - event.getY(0);
+            return (float) Math.toDegrees(Math.atan2(dy, dx));
+        }
+
+        private float spanOf(MotionEvent event) {
+            double dx = event.getX(1) - event.getX(0);
+            double dy = event.getY(1) - event.getY(0);
+            return (float) Math.hypot(dx, dy);
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
@@ -295,7 +385,17 @@ final class ImageEditor {
                 dragged = false;
             }
             pinch.onTouchEvent(event);
-            if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 1) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() == 2) {
+                lastTwist = twistOf(event);
+            }
+            if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() >= 2) {
+                if (spanOf(event) >= dp(40)) {
+                    float twist = twistOf(event);
+                    rotateTo(framing.angle + normalizeAngle(twist - lastTwist));
+                    lastTwist = twist;
+                    dragged = true;
+                }
+            } else if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 1) {
                 float x = event.getX();
                 float y = event.getY();
                 framing.x += panelX(x) - panelX(lastX);

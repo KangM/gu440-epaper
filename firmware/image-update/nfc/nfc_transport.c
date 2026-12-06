@@ -65,6 +65,9 @@ enum {
 static __xdata uint8_t mailbox[SRAM_BYTES];
 static __xdata uint8_t register_value;
 static uint8_t state;
+/* Frame width the phone is using: 64 bytes when it fills the mailbox, 32 when
+   it speaks the legacy radio-sized frame with a zero-filled tail. */
+static uint8_t frame_bytes = IMG_FRAME_BYTES;
 static uint8_t direction;
 static uint8_t idle_direction;
 static uint8_t owns_session;
@@ -253,7 +256,7 @@ static uint8_t write_sram(uint8_t index)
     return bus_stop() ? 1u : abort_bus();
 }
 
-static uint8_t valid_frame(const __xdata uint8_t *data, const char *magic)
+static uint8_t valid_frame(const __xdata uint8_t *data, const char *magic, uint8_t crc_offset)
 {
     uint8_t i;
     uint8_t bit;
@@ -263,14 +266,24 @@ static uint8_t valid_frame(const __xdata uint8_t *data, const char *magic)
             return 0;
         }
     }
-    for (i = 0; i < IMG_CRC_OFFSET; ++i) {
+    for (i = 0; i < crc_offset; ++i) {
         crc ^= (uint16_t)data[i] << 8;
         for (bit = 0; bit < 8u; ++bit) {
             crc = (crc & 0x8000u) ? (crc << 1) ^ 0x1021u : crc << 1;
         }
     }
-    return data[IMG_CRC_OFFSET] == (uint8_t)crc &&
-           data[IMG_CRC_OFFSET + 1u] == (uint8_t)(crc >> 8);
+    return data[crc_offset] == (uint8_t)crc &&
+           data[crc_offset + 1u] == (uint8_t)(crc >> 8);
+}
+
+uint8_t nfc_payload_bytes(void)
+{
+    return (uint8_t)(frame_bytes - (IMG_PAYLOAD_OFFSET + 2u));
+}
+
+uint8_t nfc_crc_offset(void)
+{
+    return (uint8_t)(frame_bytes - 2u);
 }
 
 void nfc_init(void)
@@ -356,10 +369,10 @@ uint8_t nfc_reply_pending(void)
 uint8_t nfc_reply(const __xdata uint8_t *reply)
 {
     uint8_t i;
-    if (state != WAIT_HANDLER || !valid_frame(reply, IMG_REPLY_MAGIC)) {
+    if (state != WAIT_HANDLER || !valid_frame(reply, IMG_REPLY_MAGIC, nfc_crc_offset())) {
         return 0;
     }
-    for (i = 0; i < IMG_FRAME_BYTES; ++i) {
+    for (i = 0; i < frame_bytes; ++i) {
         mailbox[i] = reply[i];
     }
     for (; i < SRAM_BYTES; ++i) {
@@ -483,15 +496,23 @@ uint8_t nfc_poll(__xdata uint8_t *request)
             break;
         }
         state = WAIT_REQUEST;
-        if (!valid_frame(mailbox, IMG_REQUEST_MAGIC) || mailbox[IMG_STATUS_OFFSET]) {
+        if (mailbox[IMG_STATUS_OFFSET]) {
             break;
         }
-        for (i = IMG_FRAME_BYTES; i < SRAM_BYTES; ++i) {
-            if (mailbox[i]) {
-                return 0;
+        if (valid_frame(mailbox, IMG_REQUEST_MAGIC, NFC_FRAME_BYTES - 2u)) {
+            frame_bytes = NFC_FRAME_BYTES;
+        } else if (valid_frame(mailbox, IMG_REQUEST_MAGIC, IMG_CRC_OFFSET)) {
+            /* Legacy frame: the phone zero fills the rest of the mailbox. */
+            for (i = IMG_FRAME_BYTES; i < SRAM_BYTES; ++i) {
+                if (mailbox[i]) {
+                    return 0;
+                }
             }
+            frame_bytes = IMG_FRAME_BYTES;
+        } else {
+            break;
         }
-        for (i = 0; i < IMG_FRAME_BYTES; ++i) {
+        for (i = 0; i < frame_bytes; ++i) {
             request[i] = mailbox[i];
         }
         last_progress = ticks;

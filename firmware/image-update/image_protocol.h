@@ -18,6 +18,14 @@
 #define IMG_PAYLOAD_BYTES 20u
 #define IMG_CRC_OFFSET 30u
 
+/* The NTAG I²C mailbox is 64 bytes, so an NFC frame can carry the same header
+   and trailer with a much wider payload. The transport accepts either width
+   and tells the dispatcher which one the phone used; the radio link keeps the
+   32-byte frame it shares with the nRF51822 sender. */
+#define NFC_FRAME_BYTES 64u
+#define NFC_PAYLOAD_BYTES 52u
+#define IMG_PAYLOAD_MAX NFC_PAYLOAD_BYTES
+
 #define IMG_OP_BEGIN 1u
 #define IMG_OP_DATA 2u
 #define IMG_OP_COMMIT 3u
@@ -55,7 +63,9 @@
 #define IMG_PHASE_REFRESHED 3u
 #define IMG_PHASE_REFRESH_FAILED 4u
 
-/* CRC16/CCITT-FALSE over bytes 0–29, initialized with 0xffff, polynomial 0x1021.
+/* CRC16/CCITT-FALSE over the bytes before the trailer, initialized with 0xffff,
+ * polynomial 0x1021. The radio frame puts the trailer at byte 30, the NFC frame
+ * at byte 62.
  * BEGIN payload: CRC32/IEEE of all 5512 bytes followed by uint16 size.
  * STATUS reply payload: phase at +0. Other bytes are reserved.
  * READ reply payload: active image bytes at the requested offset, zero padded.

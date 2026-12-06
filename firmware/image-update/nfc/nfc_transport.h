@@ -16,6 +16,10 @@ uint8_t nfc_prepare_sleep(void);
 uint8_t nfc_poll(__xdata uint8_t *request);
 uint8_t nfc_reply(const __xdata uint8_t *reply);
 uint8_t nfc_reply_pending(void);
+/* Layout of the frame the phone is currently using: 52/62 for a full mailbox,
+   20/30 for the legacy radio-sized frame. */
+uint8_t nfc_payload_bytes(void);
+uint8_t nfc_crc_offset(void);
 /* Return the tag to its ordinary session before starting a long screen refresh. */
 void nfc_pause(void);
 

@@ -10,6 +10,11 @@ static uint16_t get16(const __xdata uint8_t *source)
     return (uint16_t)source[0] | ((uint16_t)source[1] << 8);
 }
 
+/* The active frame width. NFC may hand over a 64-byte frame with a 52-byte
+   payload; the radio link stays on the 32-byte frame. */
+static uint8_t frame_payload = IMG_PAYLOAD_BYTES;
+static uint8_t frame_crc = IMG_CRC_OFFSET;
+
 static uint32_t get32(const __xdata uint8_t *source)
 {
     uint16_t low = get16(source);
@@ -34,7 +39,7 @@ static uint16_t crc16(const __xdata uint8_t *frame)
     uint8_t i;
     uint8_t bit;
 
-    for (i = 0; i < IMG_CRC_OFFSET; ++i) {
+    for (i = 0; i < frame_crc; ++i) {
         crc ^= (uint16_t)frame[i] << 8;
         for (bit = 0; bit < 8; ++bit) {
             crc = (crc & 0x8000u) ? (uint16_t)((crc << 1) ^ 0x1021u) :
@@ -47,11 +52,11 @@ static uint16_t crc16(const __xdata uint8_t *frame)
 static uint8_t block_length(uint16_t position)
 {
     uint16_t remaining;
-    if (position >= IMG_TOTAL_BYTES || position % IMG_PAYLOAD_BYTES) {
+    if (position >= IMG_TOTAL_BYTES || position % frame_payload) {
         return 0;
     }
     remaining = IMG_TOTAL_BYTES - position;
-    return remaining < IMG_PAYLOAD_BYTES ? (uint8_t)remaining : IMG_PAYLOAD_BYTES;
+    return remaining < frame_payload ? (uint8_t)remaining : frame_payload;
 }
 
 static uint8_t history_reply(__xdata uint8_t *response)
@@ -143,18 +148,21 @@ static uint8_t process(const __xdata uint8_t *request, __xdata uint8_t *response
     }
 }
 
-uint8_t image_dispatch(const __xdata uint8_t *request, __xdata uint8_t *reply)
+uint8_t image_dispatch_sized(const __xdata uint8_t *request, __xdata uint8_t *reply,
+                             uint8_t payload_bytes, uint8_t crc_offset)
 {
     static const __code uint8_t request_magic[] = IMG_REQUEST_MAGIC;
     static const __code uint8_t reply_magic[] = IMG_REPLY_MAGIC;
     uint8_t i;
 
+    frame_payload = payload_bytes;
+    frame_crc = crc_offset;
     for (i = 0; i < IMG_MAGIC_BYTES; ++i) {
         if (request[i] != request_magic[i]) {
             return 0;
         }
     }
-    if (crc16(request) != get16(request + IMG_CRC_OFFSET)) {
+    if (crc16(request) != get16(request + frame_crc)) {
         return 0;
     }
     for (i = 0; i < IMG_MAGIC_BYTES; ++i) {
@@ -163,10 +171,15 @@ uint8_t image_dispatch(const __xdata uint8_t *request, __xdata uint8_t *reply)
     for (; i < IMG_PAYLOAD_OFFSET; ++i) {
         reply[i] = request[i];
     }
-    for (; i < IMG_CRC_OFFSET; ++i) {
+    for (; i < frame_crc; ++i) {
         reply[i] = 0;
     }
     reply[IMG_STATUS_OFFSET] = process(request, reply + IMG_PAYLOAD_OFFSET);
-    put16(reply + IMG_CRC_OFFSET, crc16(reply));
+    put16(reply + frame_crc, crc16(reply));
     return 1;
+}
+
+uint8_t image_dispatch(const __xdata uint8_t *request, __xdata uint8_t *reply)
+{
+    return image_dispatch_sized(request, reply, IMG_PAYLOAD_BYTES, IMG_CRC_OFFSET);
 }
