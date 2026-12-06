@@ -47,6 +47,17 @@
   tr.selected { background: #e0f4f4; }
   .pin-button { border: 0; padding: 2px 4px; color: #005d67; background: transparent; font-family: ui-monospace, monospace; font-weight: 700; text-decoration: underline; }
   .nowrap { white-space: nowrap; }
+  .calib { display: none; margin-top: 12px; padding: 12px; border: 1px dashed #becdd0; border-radius: 8px; background: #f7fbfb; }
+  .calib.on { display: block; }
+  .calib .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; font-size: .9rem; }
+  .calib input[type="range"] { width: 240px; }
+  .calib input.num { width: 76px; padding: 2px 4px; border: 1px solid #becdd0; border-radius: 5px; font-family: ui-monospace, monospace; font-size: .85rem; }
+  .calib kbd { padding: 1px 4px; border: 1px solid #becdd0; border-bottom-width: 2px; border-radius: 4px; background: white; font-family: ui-monospace, monospace; font-size: .78rem; }
+  .calib button { border: 1px solid #becdd0; border-radius: 6px; background: white; padding: 3px 10px; font-size: .88rem; }
+  .calib code { font-family: ui-monospace, monospace; font-size: .85rem; color: #0b4a52; }
+  .calib textarea { width: 100%; min-height: 4.4em; font-family: ui-monospace, monospace; font-size: .82rem; border: 1px solid #becdd0; border-radius: 6px; padding: 6px; resize: vertical; }
+  .calib .hint { color: var(--subtle); font-size: .84rem; }
+  #board.dragging { cursor: grabbing; }
   @media (max-width: 650px) {
     main { padding: 18px 10px; }
     .panel { padding: 12px; }
@@ -70,6 +81,7 @@
       <button type="button" data-view="led" aria-pressed="false">射频与 LED 区</button>
       <button type="button" data-view="fpc" aria-pressed="false">排线座 24 触点</button>
       <label><input type="checkbox" id="show-markers" checked> 显示标注</label>
+      <label><input type="checkbox" id="calibrate"> 图片校准</label>
       <a id="original" href="../实拍图/透光正面无标签遮挡.jpg">查看原图</a>
     </div>
     <div class="legend" aria-label="图例">
@@ -77,6 +89,36 @@
       <span><i style="background:var(--meter)"></i>电源和 LED</span>
       <span><i style="background:var(--test)"></i>调试接口</span>
       <span><i style="background:var(--reference)"></i>器件和其他点位</span>
+    </div>
+    <div class="calib" id="calib" aria-label="图片校准">
+      <div class="row">
+        <label>旋转 <input type="range" id="cal-deg" min="-360" max="360" step="0.1" value="0"> <code id="cal-deg-v">0°</code></label>
+        <button type="button" data-deg="0">0°</button>
+        <button type="button" data-deg="90">+90°</button>
+        <button type="button" data-deg="180">180°</button>
+        <button type="button" data-deg="270">+270°</button>
+        <button type="button" data-deg="-90">−90°</button>
+        <button type="button" data-nudge="deg:-0.1">−0.1°</button>
+        <button type="button" data-nudge="deg:0.1">+0.1°</button>
+      </div>
+      <div class="row">
+        <label>缩放 <input type="range" id="cal-s" min="0.2" max="3" step="0.001" value="1"> <code id="cal-s-v">1.000×</code></label>
+        <button type="button" data-nudge="s:-0.002">−0.002×</button>
+        <button type="button" data-nudge="s:0.002">+0.002×</button>
+        <button type="button" id="cal-reset">重置本视图</button>
+        <button type="button" id="cal-reset-all">全部重置</button>
+        <button type="button" id="cal-copy">复制参数</button>
+      </div>
+      <div class="row">
+        <label>deg <input type="number" id="cal-deg-n" step="0.1" class="num"></label>
+        <label>s <input type="number" id="cal-s-n" step="0.001" class="num"></label>
+        <label>tx <input type="number" id="cal-tx-n" step="1" class="num"></label>
+        <label>ty <input type="number" id="cal-ty-n" step="1" class="num"></label>
+        <span class="hint">可直接输值，回车生效</span>
+      </div>
+      <p class="hint">拖动照片平移；聚焦页面后方向键微移（Shift ×10，Alt ×0.1）；<kbd>,</kbd> / <kbd>.</kbd> 旋转 ∓0.1°，<kbd>Shift</kbd> 加按则 ∓1°。参数只作用于照片，标注与裁剪窗口不动，按视图分别保存。</p>
+      <code id="calib-out"></code>
+      <textarea id="calib-all" readonly aria-label="全部校准参数"></textarea>
     </div>
     <svg id="board" role="img" aria-label="RFRTx023J 正面照片和焊盘标注"></svg>
     <p class="caption" id="caption"></p>
@@ -121,11 +163,11 @@
   const fpcEvidence = "../实拍图/屏幕座走线分析.png";
   const viewList = {
     uncovered: {photo: uncoveredFront, evidence: frontEvidence, box: "1530 1110 1920 1550", label: "无标签正面", caption: "排线座在左。2×3 方盘上排接 VBAT+，下排接 GND。T1–T5 沿用原编号。单独标出的数字是 CC2510 引脚号。"},
-    front: {photo: frontPhoto, evidence: frontEvidence, box: "70 820 3990 1900", label: "正面总览", caption: "排线座在右。2×3 方盘上排接 GND，下排接 VBAT+。"},
-    debug: {photo: frontPhoto, evidence: frontEvidence, box: "950 880 1610 1380", label: "调试焊盘特写", caption: "排线座朝右。2×3 方盘上排接 GND，下排接 VBAT+。紫线是主控焊端到过孔的局部走向。"},
+    front: {photo: frontPhoto, evidence: frontEvidence, box: "70 820 3990 1900", cal: {deg:180.4, s:1.082, tx:-41.2, ty:548.5}, label: "正面总览", caption: "排线座在右。2×3 方盘上排接 GND，下排接 VBAT+。"},
+    debug: {photo: frontPhoto, evidence: frontEvidence, box: "950 880 1610 1380", cal: {deg:180.4, s:1.084, tx:-30.4, ty:551.8}, label: "调试焊盘特写", caption: "排线座朝右。2×3 方盘上排接 GND，下排接 VBAT+。紫线是主控焊端到过孔的局部走向。"},
     back: {photo: uncoveredBack, evidence: backEvidence, box: "38 830 3960 1855", label: "无标签背面", caption: "NFC 线圈在左，LED 在右。白灯 + 与 RGB 共阳 + 同接 1GI 第 6 脚 VOUT。单独标出的数字沿用手写图的 CC2510 引脚号。"},
     led: {photo: uncoveredFront, evidence: "../实拍图/2.4g相关.jpeg", evidenceLabel: "查看两颗 TV 的显微原图", box: "2810 920 1070 1450", label: "射频与 LED 区", caption: "实测 1GI 第 6 脚 VOUT 给白灯和 RGB 共阳极供电。左上 TV 控制 G、R，右下 TV 控制 B、白灯。紫色标注为断电实测的控制支路端点和阻值。"},
-    fpc: {photo: frontPhoto, evidence: fpcEvidence, box: "2500 1100 1110 1030", label: "排线座 24 触点", caption: "F01 在上，F24 在下。点击表格编号显示对应焊端或过孔。F15/F16、F21、F23 的背面走向见手写图。"}
+    fpc: {photo: frontPhoto, evidence: fpcEvidence, box: "2500 1100 1110 1030", cal: {deg:-178.2, s:1.074, tx:-73.5, ty:520.7}, label: "排线座 24 触点", caption: "F01 在上，F24 在下。点击表格编号显示对应焊端或过孔。F15/F16、F21、F23 的背面走向见手写图。"}
   };
   const testPads = [[1606,1013], [1728,1015], [1848,1013], [1848,1260], [2419,1016]];
   const testNames = ["T1 GND", "T2 DC", "T3 DD", "T4 VBAT+", "T5 RESET_N"];
@@ -385,6 +427,7 @@
     board.setAttribute("aria-label","RFRTx023J " + view.label);
     board.replaceChildren();
     svgNode("image",{href:view.photo,width:4096,height:3072});
+    applyAdjust();
     document.querySelector("#original").setAttribute("href",view.photo);
     const evidenceLink = document.querySelector("#evidence");
     evidenceLink.setAttribute("href",view.evidence);
@@ -447,6 +490,220 @@
     rows.querySelectorAll("tr.selected").forEach(row => row.classList.remove("selected"));
     setView(button.dataset.view);
   }));
+  /* ---- 图片校准：只变换 <image>，标注和裁剪窗口保持不动 ---- */
+  const CAL_CX = 2048;
+  const CAL_CY = 1536;
+  const CAL_STORE = "gu440-photo-calib-v2";
+  const calibToggle = document.querySelector("#calibrate");
+  const calibPanel = document.querySelector("#calib");
+  const calibOut = document.querySelector("#calib-out");
+  const calibAll = document.querySelector("#calib-all");
+  const degRange = document.querySelector("#cal-deg");
+  const scaleRange = document.querySelector("#cal-s");
+  const degReadout = document.querySelector("#cal-deg-v");
+  const scaleReadout = document.querySelector("#cal-s-v");
+  let adjustments = {};
+  try {
+    adjustments = JSON.parse(localStorage.getItem(CAL_STORE) || "{}") || {};
+  } catch {
+    adjustments = {};
+  }
+
+  function currentAdjust() {
+    if (!adjustments[currentView]) {
+      const preset = viewList[currentView].cal;
+      adjustments[currentView] = preset ? {...preset} : {deg:0, s:1, tx:0, ty:0};
+    }
+    return adjustments[currentView];
+  }
+
+  function reportAdjust() {
+    const a = currentAdjust();
+    const view = viewList[currentView];
+    calibOut.textContent = currentView +
+      "  deg=" + a.deg.toFixed(1) +
+      "  s=" + a.s.toFixed(3) +
+      "  tx=" + a.tx.toFixed(1) +
+      "  ty=" + a.ty.toFixed(1) +
+      "  |  " + view.photo.split("/").pop() + "  box=" + view.box;
+    const changed = Object.entries(adjustments).filter(([,value]) =>
+      value.deg !== 0 || value.s !== 1 || value.tx !== 0 || value.ty !== 0);
+    calibAll.value = changed.length
+      ? changed.map(([name,value]) => name + ": deg=" + value.deg.toFixed(1) +
+          " s=" + value.s.toFixed(3) + " tx=" + value.tx.toFixed(1) + " ty=" + value.ty.toFixed(1)).join("\n")
+      : "（还没有调整过任何视图）";
+  }
+
+  function applyAdjust() {
+    const image = board.querySelector("image");
+    if (!image) return;
+    const a = currentAdjust();
+    image.setAttribute("transform",
+      "translate(" + a.tx + " " + a.ty + ") translate(" + CAL_CX + " " + CAL_CY + ") " +
+      "rotate(" + a.deg + ") scale(" + a.s + ") translate(" + (-CAL_CX) + " " + (-CAL_CY) + ")");
+    degRange.value = a.deg;
+    scaleRange.value = a.s;
+    degReadout.textContent = a.deg.toFixed(1) + "°";
+    scaleReadout.textContent = a.s.toFixed(3) + "×";
+    syncNumberInputs(a);
+    reportAdjust();
+  }
+
+  const numDeg = document.querySelector("#cal-deg-n");
+  const numScale = document.querySelector("#cal-s-n");
+  const numTx = document.querySelector("#cal-tx-n");
+  const numTy = document.querySelector("#cal-ty-n");
+  const numInputs = [
+    [numDeg, "deg", 1], [numScale, "s", 3], [numTx, "tx", 1], [numTy, "ty", 1]
+  ];
+
+  function syncNumberInputs(a) {
+    numInputs.forEach(([input, key, digits]) => {
+      if (document.activeElement === input) return;
+      input.value = a[key].toFixed(digits);
+    });
+  }
+
+  numInputs.forEach(([input, key, digits]) => {
+    const commit = () => {
+      const value = Number(input.value);
+      if (!Number.isFinite(value)) {
+        syncNumberInputs(currentAdjust());
+        return;
+      }
+      currentAdjust()[key] = value;
+      applyAdjust();
+      saveAdjust();
+    };
+    input.addEventListener("change", commit);
+    input.addEventListener("keydown", event => {
+      if (event.key === "Enter") {
+        commit();
+        input.blur();
+      }
+    });
+    input.addEventListener("input", () => {
+      if (input.value.trim() === "") return;
+      const value = Number(input.value);
+      if (Number.isFinite(value)) {
+        currentAdjust()[key] = value;
+        applyAdjust();
+        saveAdjust();
+      }
+    });
+  });
+
+  function saveAdjust() {
+    try {
+      localStorage.setItem(CAL_STORE, JSON.stringify(adjustments));
+    } catch {}
+  }
+
+  degRange.addEventListener("input", () => {
+    currentAdjust().deg = Number(degRange.value);
+    applyAdjust();
+    saveAdjust();
+  });
+  scaleRange.addEventListener("input", () => {
+    currentAdjust().s = Number(scaleRange.value);
+    applyAdjust();
+    saveAdjust();
+  });
+  calibPanel.querySelectorAll("[data-deg]").forEach(button => {
+    button.addEventListener("click", () => {
+      currentAdjust().deg = Number(button.dataset.deg);
+      applyAdjust();
+      saveAdjust();
+    });
+  });
+  calibPanel.querySelectorAll("[data-nudge]").forEach(button => {
+    button.addEventListener("click", () => {
+      const [key, delta] = button.dataset.nudge.split(":");
+      const a = currentAdjust();
+      a[key] = Number((a[key] + Number(delta)).toFixed(3));
+      applyAdjust();
+      saveAdjust();
+    });
+  });
+
+  const NUDGE_KEYS = {
+    ArrowLeft: ["tx", -1], ArrowRight: ["tx", 1],
+    ArrowUp: ["ty", -1], ArrowDown: ["ty", 1],
+    ",": ["deg", -0.1], ".": ["deg", 0.1]
+  };
+  document.addEventListener("keydown", event => {
+    if (!calibToggle.checked) return;
+    if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
+    if (event.ctrlKey || event.metaKey) return;
+    const rule = NUDGE_KEYS[event.key];
+    if (!rule) return;
+    const [key, base] = rule;
+    const factor = event.shiftKey ? 10 : (event.altKey ? 0.1 : 1);
+    const a = currentAdjust();
+    a[key] = Number((a[key] + base * factor).toFixed(3));
+    applyAdjust();
+    saveAdjust();
+    event.preventDefault();
+  });
+  document.querySelector("#cal-reset").addEventListener("click", () => {
+    delete adjustments[currentView];
+    applyAdjust();
+    saveAdjust();
+  });
+  document.querySelector("#cal-reset-all").addEventListener("click", () => {
+    adjustments = {};
+    applyAdjust();
+    saveAdjust();
+  });
+  document.querySelector("#cal-copy").addEventListener("click", async () => {
+    reportAdjust();
+    try {
+      await navigator.clipboard.writeText(calibAll.value);
+      calibOut.textContent = "已复制到剪贴板 · " + calibOut.textContent;
+    } catch {
+      calibAll.select();
+      document.execCommand("copy");
+    }
+  });
+  calibToggle.addEventListener("change", () => {
+    calibPanel.classList.toggle("on", calibToggle.checked);
+    if (calibToggle.checked) reportAdjust();
+  });
+
+  const calPoint = board.createSVGPoint();
+  let calDrag = null;
+  function calPointOf(event) {
+    calPoint.x = event.clientX;
+    calPoint.y = event.clientY;
+    return calPoint.matrixTransform(board.getScreenCTM().inverse());
+  }
+  board.addEventListener("pointerdown", event => {
+    if (!calibToggle.checked || !board.querySelector("image")) return;
+    const start = calPointOf(event);
+    const a = currentAdjust();
+    calDrag = {x:start.x, y:start.y, tx:a.tx, ty:a.ty};
+    board.setPointerCapture(event.pointerId);
+    board.classList.add("dragging");
+    event.preventDefault();
+  });
+  board.addEventListener("pointermove", event => {
+    if (!calDrag) return;
+    const now = calPointOf(event);
+    const a = currentAdjust();
+    a.tx = calDrag.tx + (now.x - calDrag.x);
+    a.ty = calDrag.ty + (now.y - calDrag.y);
+    applyAdjust();
+  });
+  function endCalDrag(event) {
+    if (!calDrag) return;
+    calDrag = null;
+    board.classList.remove("dragging");
+    if (board.hasPointerCapture(event.pointerId)) board.releasePointerCapture(event.pointerId);
+    saveAdjust();
+  }
+  board.addEventListener("pointerup", endCalDrag);
+  board.addEventListener("pointercancel", endCalDrag);
+
   labels.addEventListener("change",draw);
   const requestedView = window.location.hash.slice(1);
   setView(Object.hasOwn(viewList, requestedView) ? requestedView : "uncovered");

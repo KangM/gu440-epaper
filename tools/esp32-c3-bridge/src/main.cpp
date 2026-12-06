@@ -12,6 +12,12 @@ void setup()
   pinMode(CCDEBUG_RESET, INPUT_PULLUP);
   Serial.setRxBufferSize(1024);
   Serial.begin(115200);
+  // 启动横幅：用来判断"固件到底有没有跑起来"。
+  // 先打开串口监视器，再按 RST，否则原生 USB CDC 会丢掉这次输出。
+  delay(400);
+  Serial.printf("BOOT c3-bridge dc=GPIO%u dd=GPIO%u rst=GPIO%u\n",
+                CCDEBUG_CLK, CCDEBUG_DATA, CCDEBUG_RESET);
+  Serial.println("WAITING FOR U");
 }
 
 void loop()

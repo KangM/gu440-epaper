@@ -7,9 +7,13 @@
 | ESP32-C3 | 价签 | 用途 |
 | --- | --- | --- |
 | GND | T1 | 共地 |
-| GPIO4 | T2 | CC2510 DC |
-| GPIO5 | T3 | CC2510 DD |
+| GPIO3 | T2 | CC2510 DC |
+| GPIO10 | T3 | CC2510 DD |
 | GPIO6 | T5 | CC2510 RESET_N |
+| 3V3 | T4 | 价签供电 |
+
+不要占用 GPIO2 和 GPIO9：两者是 ESP32-C3 的 strapping 脚，上电电平决定启动模式，
+而 T2(DC) 对地只有 3.2 kΩ，接成 GPIO2 会在启动瞬间被拉低，芯片进不了 SPI Boot。
 
 价签使用原电池或独立的 3.3 V 电源，电源正极接 T4。移开原电池后再接独立电源。USB 插到 ESP32-C3 的原生 USB 口，编程器使用芯片内置的 USB Serial/JTAG CDC。
 
