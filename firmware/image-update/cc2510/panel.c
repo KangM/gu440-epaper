@@ -49,6 +49,19 @@ static uint16_t event_count;
 static uint8_t current_stage;
 static uint8_t last_pins;
 
+/* Panel setting register, the two bytes the COG expects after command 0x00.
+   Bit 5 picks where the waveform comes from: clear reads the OTP, set reads the
+   five LUT registers at 0x20..0x24. Bit 4 drops the red plane and runs the
+   black/white waveform alone. The factory pair is 0xcf 0x8d, which is "OTP,
+   three colours". 0xef is the same register with bit 5 flipped, and it is how
+   we find out whether the register path is still open. */
+#ifndef PANEL_PSR1
+#define PANEL_PSR1 0xef
+#endif
+#ifndef PANEL_PSR2
+#define PANEL_PSR2 0x8d
+#endif
+
 /* Set by the image dispatcher from the BEGIN frame. Zero means a normal full
    refresh; anything else stops the waveform early to leave a grey. */
 /* The OTA build has no spare ROM under SDCC 4.0.0, so the half refresh is
@@ -296,7 +309,7 @@ static uint8_t refresh(void)
     stage(0x22);
     if (!command_data(0xe5, 0x19, 0, 1) ||
         !command_data(0xe0, 0x02, 0, 1) ||
-        !command_data(0x00, 0xcf, 0x8d, 2)) {
+        !command_data(0x00, PANEL_PSR1, PANEL_PSR2, 2)) {
         return ERROR_SPI;
     }
 
