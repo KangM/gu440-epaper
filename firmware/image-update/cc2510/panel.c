@@ -52,14 +52,27 @@ static uint8_t last_pins;
 /* Panel setting register, the two bytes the COG expects after command 0x00.
    Bit 5 picks where the waveform comes from: clear reads the OTP, set reads the
    five LUT registers at 0x20..0x24. Bit 4 drops the red plane and runs the
-   black/white waveform alone. The factory pair is 0xcf 0x8d, which is "OTP,
-   three colours". 0xef is the same register with bit 5 flipped, and it is how
-   we find out whether the register path is still open. */
+   black/white waveform alone.
+
+   The factory pair is 0xcf 0x8d, "OTP, three colours". Raising bit 5 alone
+   (0xef) did reach the COG -- the picture changed -- but with the LUT registers
+   still holding their reset value of zero it drove the red plane into faint
+   lines, so the register path is open yet needs a full waveform before it is
+   useful. What we try next is the cheap end of that: keep the OTP waveform,
+   drop the red plane (0xdf) and ask the controller for a partial update. */
+
 #ifndef PANEL_PSR1
-#define PANEL_PSR1 0xef
+#define PANEL_PSR1 0xdf
 #endif
 #ifndef PANEL_PSR2
 #define PANEL_PSR2 0x8d
+#endif
+
+/* Display update control 2 (command 0x22). 0xc7 runs the normal full waveform,
+   0xcc asks for display mode 2, where the controller compares the frame in RAM
+   with the one already on screen and drives only the pixels that differ. */
+#ifndef PANEL_UPDATE
+#define PANEL_UPDATE 0xcc
 #endif
 
 /* Set by the image dispatcher from the BEGIN frame. Zero means a normal full
@@ -328,7 +341,7 @@ static uint8_t refresh(void)
     }
 
     stage(0x25);
-    if (!command(0x12)) {
+    if (!command_data(0x22, PANEL_UPDATE, 0, 1) || !command(0x12)) {
         return ERROR_SPI;
     }
     if (!wait_busy_level(0, 1000u)) {
