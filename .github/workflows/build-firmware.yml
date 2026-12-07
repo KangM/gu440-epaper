@@ -3,8 +3,9 @@ name: build-firmware
 on:
   push:
     branches: [ main ]
-    # fw-v* 是固件专用版本号；v* 与应用共用，推一个 v0.7 就能让两个工作流
-    # 把 APK 和 hex 挂进同一个 Release。
+    # fw-v* 是固件专用版本号，发布独立的固件 Release。
+    # v* 是 App 的版本线（build-apk 负责它的 Release）；这里也响应 v*，但产物
+    # 只会更新滚动的 firmware-latest，不会写进 v* 那个 Release —— 见 release job。
     tags: [ 'fw-v*', 'v*' ]
   pull_request:
   workflow_dispatch:
@@ -366,18 +367,23 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # 主分支每次构建都更新滚动 Release（tag 固定为 firmware-latest），
-  # 打标签时则把产物挂到那个版本的 Release 上。
+  # 固件与 App 各占一条 Release，互不混放：
+  #   推 main        → 滚动 Release `firmware-latest`（只换资产）
+  #   打 fw-v* 标签  → 该标签的独立 Release（固件版本快照）
+  #   打 v* 标签     → 仍构建并校验一遍，但只更新 `firmware-latest`，
+  #                    v0.7 那个 Release 完全留给 build-apk 的 APK。
+  # 注意：v* 标签若打在 main 之外的旧提交上，`firmware-latest` 会被该提交的
+  # 产物覆盖（回退）。正常从 main HEAD 打标签不受影响；要固定版本请用 fw-v*。
   release:
     name: Publish firmware
     if: github.event_name != 'pull_request'
     needs: [ cc2510, cc2510-sdcc400, nrf51822, c3-bridge ]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # 与 build-apk 的 release job 共用并发组：推 v* 时两个工作流写同一个
-    # Release，串行化可以避开"同时创建、后者 422 already_exists"的竞态。
+    # 与 build-apk 的 release job 目标 Release 不再相同，因此各用自己的并发组；
+    # 共用一组只会让两条流水线互相排队，解决不了任何问题。
     concurrency:
-      group: release-${{ github.ref }}
+      group: release-firmware-${{ github.ref }}
       cancel-in-progress: false
     steps:
       - name: Download all firmware artifacts
@@ -412,15 +418,21 @@ jobs:
       - name: Publish to release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'firmware-latest' }}
-          name: ${{ github.ref_type == 'tag' && github.ref_name || 'gu440 firmware · 最新构建' }}
+          # 只有 fw-v* 标签才作为固件版本号；其余情况（main、v* 标签）一律回到
+          # 滚动 Release，避免把 hex 挂到 App 的 v0.7 上。
+          tag_name: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'fw-v') && github.ref_name || 'firmware-latest' }}
+          name: ${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'fw-v') && github.ref_name || 'gu440 firmware · 最新构建' }}
           body: |
             固件产物：CC2510 各变体（SDCC 4.5.0 / 4.0.0 两套）、nRF51822 发送端、
             ESP32-C3 烧录桥。烧录用 `*-sdcc400.hex`，与作者验证过的工具链同代。
 
+            固件与 App 分开发布：本 Release 只放固件，App 的 APK 在
+            [`latest`](https://github.com/${{ github.repository }}/releases/tag/latest)。
+
             - 提交：`${{ github.sha }}`
-            - 构建：${{ github.run_id }} · ${{ github.event_name }}
-          make_latest: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
+            - 构建：${{ github.run_id }} · ${{ github.event_name }}${{ github.ref_type == 'tag' && format(' · 由标签 {0} 触发', github.ref_name) || '' }}
+          # 固件不抢 App 那条 release 的 Latest 标记。
+          make_latest: 'false'
           files: |
             dist/*.hex
             dist/*.bin

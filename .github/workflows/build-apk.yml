@@ -168,8 +168,8 @@ jobs:
 
   # 主分支推送更新滚动 Release（tag 固定为 latest），打 v* 标签则发布该版本。
   # 滚动 tag 只在第一次创建时指向当时的 commit，之后只换资产，不改 tag 指向。
-  # 与 build-firmware 的 release job 共用同一并发组，推 v* 时两个工作流都要写
-  # 同一个 Release，串行化可以避开"同时创建、后者 422"的竞态。
+  # 固件在另一条 Release 线（firmware-latest / fw-v*）上，本 job 不再与
+  # build-firmware 写同一个 Release，因此各用自己的并发组即可。
   release:
     name: Publish APK
     if: github.event_name != 'pull_request'
@@ -177,7 +177,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
-      group: release-${{ github.ref }}
+      group: release-apk-${{ github.ref }}
       cancel-in-progress: false
 
     steps:
@@ -205,6 +205,9 @@ jobs:
           name: ${{ github.ref_type == 'tag' && github.ref_name || 'epaper-image-nfc · 最新构建' }}
           body: |
             App 版本 `${{ steps.apk.outputs.version }}`
+
+            本 Release 只放 App 的 APK；固件（CC2510 hex、nRF51822 发送端、
+            ESP32-C3 烧录桥）在 [`firmware-latest`](https://github.com/${{ github.repository }}/releases/tag/firmware-latest)。
 
             - 提交：`${{ github.sha }}`
             - 构建：${{ github.run_id }} · ${{ github.event_name }}
