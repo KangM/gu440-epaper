@@ -146,17 +146,68 @@ jobs:
           if (-not (Test-Path -LiteralPath $out)) { throw 'build.ps1 reported success but produced no APK' }
           Get-Item -LiteralPath $out | Format-List Name, Length, LastWriteTime
 
+      # 版本号写进文件名，Release 页面上直接能分清是哪一版。
+      - name: Stamp the APK with its version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = 'firmware\image-update\android\AndroidManifest.xml'
+          $text = Get-Content -LiteralPath $manifest -Raw
+          if ($text -match 'android:versionName="([^"]+)"') { $ver = $Matches[1] } else { $ver = 'dev' }
+          $named = "epaper-image-nfc-$ver.apk"
+          Move-Item -LiteralPath 'epaper-image-nfc.apk' -Destination $named -Force
+          Write-Host "APK renamed to $named"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: epaper-image-nfc
-          path: epaper-image-nfc.apk
+          path: epaper-image-nfc-*.apk
           if-no-files-found: error
           retention-days: 90
 
-      - name: Attach APK to release
-        if: startsWith(github.ref, 'refs/tags/v')
+  # 主分支推送更新滚动 Release（tag 固定为 latest），打 v* 标签则发布该版本。
+  # 滚动 tag 只在第一次创建时指向当时的 commit，之后只换资产，不改 tag 指向。
+  # 与 build-firmware 的 release job 共用同一并发组，推 v* 时两个工作流都要写
+  # 同一个 Release，串行化可以避开"同时创建、后者 422"的竞态。
+  release:
+    name: Publish APK
+    if: github.event_name != 'pull_request'
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Download APK
+        uses: actions/download-artifact@v4
+        with:
+          name: epaper-image-nfc
+
+      - name: Read the version from the file name
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=$(ls epaper-image-nfc-*.apk | head -1)
+          version=${file#epaper-image-nfc-}
+          version=${version%.apk}
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+      - name: Publish to release
         uses: softprops/action-gh-release@v2
         with:
-          files: epaper-image-nfc.apk
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'epaper-image-nfc · 最新构建' }}
+          body: |
+            App 版本 `${{ steps.apk.outputs.version }}`
+
+            - 提交：`${{ github.sha }}`
+            - 构建：${{ github.run_id }} · ${{ github.event_name }}
+          make_latest: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
+          files: ${{ steps.apk.outputs.file }}
           fail_on_unmatched_files: true

@@ -3,7 +3,9 @@ name: build-firmware
 on:
   push:
     branches: [ main ]
-    tags: [ 'fw-v*' ]
+    # fw-v* 是固件专用版本号；v* 与应用共用，推一个 v0.7 就能让两个工作流
+    # 把 APK 和 hex 挂进同一个 Release。
+    tags: [ 'fw-v*', 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -364,12 +366,19 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # 打 fw-v* tag 时，把所有 job 的产物合并到同一个 Release。
+  # 主分支每次构建都更新滚动 Release（tag 固定为 firmware-latest），
+  # 打标签时则把产物挂到那个版本的 Release 上。
   release:
-    name: Attach firmware to release
-    if: startsWith(github.ref, 'refs/tags/fw-v')
+    name: Publish firmware
+    if: github.event_name != 'pull_request'
     needs: [ cc2510, cc2510-sdcc400, nrf51822, c3-bridge ]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # 与 build-apk 的 release job 共用并发组：推 v* 时两个工作流写同一个
+    # Release，串行化可以避开"同时创建、后者 422 already_exists"的竞态。
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - name: Download all firmware artifacts
         uses: actions/download-artifact@v4
@@ -377,8 +386,44 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Attach to release
+      - name: Generate checksums and file list
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          # c3-bridge 的 artifact 里自带一份只覆盖它自己的 SHA256SUMS，先删掉，
+          # 统一在这里对全部产物重算一遍。
+          rm -f SHA256SUMS
+          list="$RUNNER_TEMP/FILES.txt"
+          ls -1 | sort > "$list"
+          xargs -a "$list" sha256sum > SHA256SUMS
+          echo "SHA256SUMS" >> "$list"
+          {
+            echo "## 本次产物"
+            echo
+            echo "| 文件 | 字节 |"
+            echo "| --- | --- |"
+            while IFS= read -r f; do
+              printf '| `%s` | %s |\n' "$f" "$(stat -c%s "$f")"
+            done < "$list"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$list"
+
+      - name: Publish to release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'firmware-latest' }}
+          name: ${{ github.ref_type == 'tag' && github.ref_name || 'gu440 firmware · 最新构建' }}
+          body: |
+            固件产物：CC2510 各变体（SDCC 4.5.0 / 4.0.0 两套）、nRF51822 发送端、
+            ESP32-C3 烧录桥。烧录用 `*-sdcc400.hex`，与作者验证过的工具链同代。
+
+            - 提交：`${{ github.sha }}`
+            - 构建：${{ github.run_id }} · ${{ github.event_name }}
+          make_latest: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
+          files: |
+            dist/*.hex
+            dist/*.bin
+            dist/*.elf
+            dist/SHA256SUMS
           fail_on_unmatched_files: true
