@@ -27,6 +27,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import java.io.IOException;
@@ -67,12 +69,18 @@ public final class MainActivity extends Activity {
     private Button read;
     private Button write;
     private Button history;
+    private Button light;
     private Button save;
     private Button cancel;
     private TextView status;
     private TextView empty;
     private ImageView imageView;
     private ProgressBar progressBar;
+    /* Last settings the tag reported, in the IMG_OP_SETTINGS payload layout. */
+    private byte[] lightSettings = {
+            (byte) (TagImageTransfer.LIGHT_ON | TagImageTransfer.LIGHT_RING
+                    | TagImageTransfer.LIGHT_WHITE),
+            100, 100, 100, 100, 2, 0, 0};
 
     private static final class Job {
         final TagImageTransfer transfer;
@@ -183,6 +191,8 @@ public final class MainActivity extends Activity {
         addSpaced(content, write, 10);
         history = button("历史图片", false);
         addSpaced(content, history, 8);
+        light = button("灯光设置", false);
+        addSpaced(content, light, 8);
         save = button("保存 PNG", false);
         addSpaced(content, save, 8);
         cancel = button("取消", false);
@@ -203,6 +213,7 @@ public final class MainActivity extends Activity {
         write.setOnClickListener(view -> beginScan(
                 new TagImageTransfer(displayed, framing == null ? 0 : framing.holdMs), null));
         history.setOnClickListener(view -> beginScan(TagImageTransfer.history(), null));
+        light.setOnClickListener(view -> showLightSettings());
         save.setOnClickListener(view -> saveImage());
         cancel.setOnClickListener(view -> endScan(current, "操作已取消。"));
     }
@@ -410,6 +421,140 @@ public final class MainActivity extends Activity {
         setControls();
     }
 
+    private interface Value {
+        void set(int value);
+    }
+
+    /* Light settings travel in a single IMG_OP_SETTINGS frame: the dialog edits
+       a copy of the last known payload and the tag echoes back what it kept. */
+    private void showLightSettings() {
+        final byte[] s = lightSettings.clone();
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int padding = dp(20);
+        panel.setPadding(padding, dp(8), padding, 0);
+
+        final Switch on = new Switch(this);
+        on.setText("灯光开启");
+        on.setChecked((s[0] & TagImageTransfer.LIGHT_ON) != 0);
+        panel.addView(on, match());
+
+        addSpaced(panel, text("亮度按比例缩放到 RGB 和白灯。", 13, MUTED), 12);
+        slider(panel, "亮度 %", s[1] & 0xff, 100, value -> s[1] = (byte) value);
+
+        final Switch ring = new Switch(this);
+        ring.setText("彩环轮转");
+        ring.setChecked((s[0] & TagImageTransfer.LIGHT_RING) != 0);
+        addSpaced(panel, ring, 14);
+
+        addSpaced(panel, text("固定颜色（关闭彩环时生效）", 13, MUTED), 12);
+        SeekBar red = slider(panel, "红 %", s[2] & 0xff, 100, value -> s[2] = (byte) value);
+        SeekBar green = slider(panel, "绿 %", s[3] & 0xff, 100, value -> s[3] = (byte) value);
+        SeekBar blue = slider(panel, "蓝 %", s[4] & 0xff, 100, value -> s[4] = (byte) value);
+
+        final TextView speedLabel = text("一圈  " + lapSeconds(s[5] & 0xff), 14, MUTED);
+        addSpaced(panel, speedLabel, 14);
+        SeekBar speed = new SeekBar(this);
+        speed.setMax(98);
+        speed.setProgress(Math.max(0, Math.min(98, (s[5] & 0xff) - 2)));
+        speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seek, int progress, boolean fromUser) {
+                int period = progress + 2;
+                s[5] = (byte) period;
+                speedLabel.setText("一圈  " + lapSeconds(period));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seek) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seek) {
+            }
+        });
+        addSpaced(panel, speed, 2);
+
+        final Switch white = new Switch(this);
+        white.setText("白灯指示（窗口双闪与呼吸）");
+        white.setChecked((s[0] & TagImageTransfer.LIGHT_WHITE) != 0);
+        addSpaced(panel, white, 16);
+
+        View.OnClickListener syncFlags = view -> s[0] = (byte) (
+                (on.isChecked() ? TagImageTransfer.LIGHT_ON : 0) |
+                (ring.isChecked() ? TagImageTransfer.LIGHT_RING : 0) |
+                (white.isChecked() ? TagImageTransfer.LIGHT_WHITE : 0));
+        on.setOnClickListener(syncFlags);
+        ring.setOnClickListener(syncFlags);
+        white.setOnClickListener(syncFlags);
+
+        final SeekBar[] fixed = {red, green, blue};
+        Runnable syncColours = () -> {
+            boolean enabled = !ring.isChecked();
+            for (SeekBar bar : fixed) {
+                bar.setEnabled(enabled);
+            }
+        };
+        ring.setOnCheckedChangeListener((button, checked) -> syncColours.run());
+        syncColours.run();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        new AlertDialog.Builder(this)
+                .setTitle("灯光设置")
+                .setView(scroll)
+                .setPositiveButton("写入价签", (dialog, which) ->
+                        beginScan(TagImageTransfer.settings(s), null))
+                .setNeutralButton("读回", (dialog, which) ->
+                        beginScan(TagImageTransfer.settings(), null))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private SeekBar slider(LinearLayout parent, String name, int value, int max, Value change) {
+        final TextView label = text(name + "  " + value, 14, MUTED);
+        addSpaced(parent, label, 10);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(max);
+        bar.setProgress(Math.max(0, Math.min(max, value)));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seek, int progress, boolean fromUser) {
+                label.setText(name + "  " + progress);
+                change.set(progress);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seek) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seek) {
+            }
+        });
+        addSpaced(parent, bar, 2);
+        return bar;
+    }
+
+    /* The ring walks 96 steps of `period` * 10 ms. */
+    private static String lapSeconds(int period) {
+        return String.format(Locale.ROOT, "%.1f 秒", 96 * period * 10 / 1000.0);
+    }
+
+    private static String describeSettings(byte[] s) {
+        if (s == null || s.length < 6) {
+            return "价签没有返回灯光设置。";
+        }
+        int flags = s[0] & 0xff;
+        String mode = (flags & TagImageTransfer.LIGHT_RING) != 0
+                ? "彩环 " + lapSeconds(s[5] & 0xff)
+                : String.format(Locale.ROOT, "固定色 R%d G%d B%d",
+                        s[2] & 0xff, s[3] & 0xff, s[4] & 0xff);
+        return ((flags & TagImageTransfer.LIGHT_ON) != 0 ? "灯光开" : "灯光关") +
+                " · 亮度 " + (s[1] & 0xff) + "% · " + mode +
+                ((flags & TagImageTransfer.LIGHT_WHITE) != 0 ? " · 白灯指示开" : " · 白灯指示关");
+    }
+
     private void beginScan(TagImageTransfer transfer, byte[] expectedTagId) {
         if (adapter == null || !adapter.isEnabled()) {
             status.setText("请先在手机设置中开启 NFC。");
@@ -433,6 +578,9 @@ public final class MainActivity extends Activity {
                 break;
             case RESTORE:
                 status.setText("请贴近同一块价签，等待图片切换确认。");
+                break;
+            case SETTINGS:
+                status.setText("把手机贴近价签，写入或读取灯光设置。");
                 break;
         }
         progressBar.setProgress(0);
@@ -569,6 +717,12 @@ public final class MainActivity extends Activity {
                 return;
             case RESTORE:
                 endScan(job, "价签已确认切换历史图片。可移开手机，等待屏幕刷新。");
+                return;
+            case SETTINGS:
+                if (result.settings != null) {
+                    lightSettings = result.settings.clone();
+                }
+                endScan(job, describeSettings(result.settings));
                 return;
             case READ:
                 try {

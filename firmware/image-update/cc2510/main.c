@@ -5,6 +5,7 @@
 #include "radio.h"
 #ifdef IMAGE_ENABLE_LED
 #include "led.h"
+#include "settings.h"
 #endif
 #ifdef IMAGE_ENABLE_OTA
 #include "ota.h"
@@ -161,7 +162,12 @@ void main(void)
         }
     }
 #ifdef IMAGE_ENABLE_LED
-    /* Colour lap before the flash rail and its shared pins come up. */
+    /* Light settings live in the external NOR, so they have to be read before
+       the boot animation decides what to show. Timer 1 is already running,
+       which the flash driver needs for its waits. */
+    settings_init();
+    led_settings_changed();
+    /* Colour lap before the image store and its shared pins come up. */
     led_boot_animation();
 #endif
 #ifdef PANEL_SELFTEST

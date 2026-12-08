@@ -25,6 +25,12 @@ final class TagImageTransfer {
     private static final int OP_INFO = 6;
     private static final int OP_HISTORY = 7;
     private static final int OP_RESTORE = 8;
+    private static final int OP_SETTINGS = 13;
+    /* Payload layout of IMG_OP_SETTINGS, see image_protocol.h. */
+    static final int SETTINGS_BYTES = 8;
+    static final int LIGHT_ON = 0x01;
+    static final int LIGHT_RING = 0x02;
+    static final int LIGHT_WHITE = 0x04;
     private static final int RESULT_WRONG_STATE = 2;
     private static final int RESULT_BUSY = 6;
     private static final int NC_INDEX = 0;
@@ -50,7 +56,7 @@ final class TagImageTransfer {
     private static final byte[] NO_DATA = new byte[0];
 
     enum Operation {
-        READ, WRITE, HISTORY, RESTORE
+        READ, WRITE, HISTORY, RESTORE, SETTINGS
     }
 
     static final class HistoryEntry {
@@ -66,10 +72,17 @@ final class TagImageTransfer {
     static final class Result {
         final byte[] image;
         final HistoryEntry[] history;
+        /* Settings the tag reports as in effect after a SETTINGS exchange. */
+        final byte[] settings;
 
         Result(byte[] image, HistoryEntry[] history) {
+            this(image, history, null);
+        }
+
+        Result(byte[] image, HistoryEntry[] history, byte[] settings) {
             this.image = image;
             this.history = history;
+            this.settings = settings;
         }
     }
 
@@ -88,7 +101,11 @@ final class TagImageTransfer {
         final int code;
 
         Rejected(int code) {
-            super(rejectionMessage(code));
+            this(code, rejectionMessage(code));
+        }
+
+        Rejected(int code, String message) {
+            super(message);
             this.code = code;
         }
     }
@@ -120,6 +137,16 @@ final class TagImageTransfer {
 
     static TagImageTransfer restore(HistoryEntry entry) {
         return new TagImageTransfer(Operation.RESTORE, null, entry, 0);
+    }
+
+    /* One shot exchange: position 1 writes, the reply echoes what the tag kept. */
+    static TagImageTransfer settings(byte[] payload) {
+        return new TagImageTransfer(Operation.SETTINGS, payload, null, 0);
+    }
+
+    /* Position 0 reads the settings the tag currently has in effect. */
+    static TagImageTransfer settings() {
+        return new TagImageTransfer(Operation.SETTINGS, null, null, 0);
     }
 
     private TagImageTransfer(Operation operation, byte[] data, HistoryEntry entry, int holdMs) {
@@ -156,6 +183,15 @@ final class TagImageTransfer {
         if (operation == Operation.RESTORE) {
             restoreHistory(nfc, progress);
             return new Result(null, null);
+        }
+        if (operation == Operation.SETTINGS) {
+            boolean write = image != null;
+            byte[] reply = exchangeWhenReady(nfc,
+                    makeRequest(OP_SETTINGS, queryId, write ? 1 : 0,
+                            write ? image : NO_DATA, 0, write ? SETTINGS_BYTES : 0),
+                    progress);
+            return new Result(null, null,
+                    Arrays.copyOfRange(reply, 10, 10 + SETTINGS_BYTES));
         }
         for (;;) {
             try {
@@ -287,7 +323,8 @@ final class TagImageTransfer {
 
         IOException lastError = null;
         int op = frame[4] & 0xff;
-        int timeout = op == OP_COMMIT || op == OP_RESTORE ? FLASH_TIMEOUT_MS : FRAME_TIMEOUT_MS;
+        int timeout = op == OP_COMMIT || op == OP_RESTORE || op == OP_SETTINGS
+                ? FLASH_TIMEOUT_MS : FRAME_TIMEOUT_MS;
         for (int attempt = 0; attempt < FRAME_TRIES; ++attempt) {
             long deadline = SystemClock.elapsedRealtime() +
                     (waitingForWake ? WAKE_TIMEOUT_MS : timeout);
@@ -326,7 +363,11 @@ final class TagImageTransfer {
                     waitingForWake = false;
                     int status = reply[5] & 0xff;
                     if (status != 0) {
-                        throw new Rejected(status);
+                        /* Code 4 on SETTINGS is not a rejection of the frame: the
+                           light already changed, only the NOR copy failed. */
+                        throw op == OP_SETTINGS && status == 4
+                                ? new Rejected(status, "灯光已按新设置生效，但没能写入闪存，断电后会恢复默认值。")
+                                : new Rejected(status);
                     }
                     return reply;
                 }

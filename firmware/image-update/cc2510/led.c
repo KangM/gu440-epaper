@@ -1,5 +1,6 @@
 #include "hardware.h"
 #include "led.h"
+#include "settings.h"
 
 /* Port registers only. TI SWRS055G §12.3. Everything here mirrors
    firmware/rgb-drift/rgb_drift.c, which is the reference implementation the
@@ -26,7 +27,7 @@ __sbit __at (0xa2) LED_BOOST; /* P2.2, TPS61023 EN */
 #define SLOT_TICKS 16u
 #define HUE_MAX 30u
 #define HUE_STEPS 96u
-#define HUE_STEP_MS 20u
+#define HUE_STEP_UNIT_MS 10u
 #define HUE_FRAMES 4u
 #define BREATH_STEP_MS 25u
 #define BLINK_ON_MS 45u
@@ -41,7 +42,8 @@ static uint8_t duty_red;
 static uint8_t duty_green;
 static uint8_t duty_blue;
 static uint8_t duty_white;
-static uint8_t hue_on;
+/* brightness folded into PWM units, so the per-frame scaling stays 16 bit */
+static uint8_t bright = PWM_STEPS;
 static uint8_t hue_index;
 static uint32_t hue_at;
 static uint8_t window_count;
@@ -83,11 +85,22 @@ static void rgb_off(void)
     LED_WHITE = 0;
 }
 
+static uint8_t percent_duty(uint8_t percent)
+{
+    return (uint8_t)(((uint16_t)percent * PWM_STEPS + 50u) / 100u);
+}
+
+/* Applies the brightness multiplier to a duty already in PWM units. */
+static uint8_t scaled(uint8_t value)
+{
+    return (uint8_t)(((uint16_t)value * bright + (PWM_STEPS / 2u)) / PWM_STEPS);
+}
+
 /* Six hue segments, 16 steps each: red, yellow, green, cyan, blue, magenta.
-   level runs 0..HUE_MAX and HUE_MAX is HUE_STEPS_PER_SEGMENT*2, so the ramps
-   meet exactly at the segment joins; the subtraction is clamped anyway because
-   an unsigned underflow here means "phase < 254" and the channel goes 100% on
-   for a step, which reads as a flash of the wrong colour. */
+   level runs 0..HUE_MAX and HUE_MAX is 15*2, so the ramps meet exactly at the
+   segment joins; the subtraction is clamped anyway because an unsigned
+   underflow here means "phase < 254" and the channel goes 100% on for a step,
+   which reads as a flash of the wrong colour. */
 static void hue_apply(uint8_t index)
 {
     uint8_t segment = (uint8_t)(index >> 4);
@@ -124,6 +137,11 @@ static void hue_apply(uint8_t index)
     }
 }
 
+static uint8_t hue_period_ms(void)
+{
+    return (uint8_t)((uint16_t)light.period * HUE_STEP_UNIT_MS);
+}
+
 /* Emits one complete frame and blocks for its 2.5 ms. The caller runs it once
    per main-loop pass, so the light is continuous; if the loop is slow the
    brightness dips uniformly instead of flickering. */
@@ -131,13 +149,17 @@ static void frame(void)
 {
     uint16_t start = timer_ticks();
     uint16_t deadline = SLOT_TICKS;
+    uint8_t red = scaled(duty_red);
+    uint8_t green = scaled(duty_green);
+    uint8_t blue = scaled(duty_blue);
+    uint8_t white = scaled(duty_white);
     uint8_t phase;
 
     for (phase = 0; phase < PWM_STEPS; ++phase) {
-        LED_RED = phase < duty_red;
-        LED_GREEN = phase < duty_green;
-        LED_BLUE = phase < duty_blue;
-        LED_WHITE = phase < duty_white;
+        LED_RED = phase < red;
+        LED_GREEN = phase < green;
+        LED_BLUE = phase < blue;
+        LED_WHITE = phase < white;
         wait_until(start, deadline);
         deadline = (uint16_t)(deadline + SLOT_TICKS);
     }
@@ -156,26 +178,52 @@ void led_init(void)
     duty_white = 0;
 }
 
+/* Recomputes the brightness multiplier and rebuilds the duties after the
+   settings changed over NFC. */
+void led_settings_changed(void)
+{
+    bright = percent_duty(light.brightness);
+    if (light.flags & IMG_LIGHT_RING) {
+        hue_apply(hue_index);
+    } else {
+        duty_red = percent_duty(light.red);
+        duty_green = percent_duty(light.green);
+        duty_blue = percent_duty(light.blue);
+    }
+}
+
 /* One colour lap at boot, before the flash rail and its shared pins come up. */
 void led_boot_animation(void)
 {
     uint8_t index;
     uint8_t repeat;
 
+    hue_at = uptime_ms();
+    window_at = hue_at;
+    if (!(light.flags & IMG_LIGHT_ON)) {
+        rgb_off();
+        return;
+    }
     rgb_dir();
     LED_BOOST = 1;
     wait_ms(3); /* TPS61023 soft start */
-    for (index = 0; index < HUE_STEPS; ++index) {
-        hue_apply(index);
-        duty_white = 0;
-        for (repeat = 0; repeat < HUE_FRAMES; ++repeat) {
+    duty_white = 0;
+    if (light.flags & IMG_LIGHT_RING) {
+        for (index = 0; index < HUE_STEPS; ++index) {
+            hue_apply(index);
+            for (repeat = 0; repeat < HUE_FRAMES; ++repeat) {
+                frame();
+            }
+        }
+    } else {
+        led_settings_changed();
+        for (repeat = 0; repeat < HUE_STEPS; ++repeat) {
             frame();
         }
     }
     hue_index = 0;
     hue_at = uptime_ms();
     window_at = hue_at;
-    hue_on = 1;
 }
 
 /* The flash driver reprograms P1.5/P1.6/P1.7 for its USART and clears the
@@ -187,7 +235,7 @@ void led_rgb_resume(void)
 
 uint8_t led_active(void)
 {
-    return (uint8_t)(hue_on || breath_on || blink_step);
+    return (uint8_t)(light.flags & IMG_LIGHT_ON);
 }
 
 void led_breath_start(void)
@@ -217,6 +265,12 @@ uint8_t led_breathing(void)
    perfectly steady. */
 void led_poll(uint32_t now, uint8_t stage)
 {
+    if (!(light.flags & IMG_LIGHT_ON)) {
+        rgb_off();
+        LED_BOOST = 0;
+        return;
+    }
+
     if (stage) {
         rgb_dir();
         LED_RED = 0;
@@ -235,7 +289,8 @@ void led_poll(uint32_t now, uint8_t stage)
     }
     rgb_dir();
 
-    if (hue_on && (uint32_t)(now - hue_at) >= HUE_STEP_MS) {
+    if ((light.flags & IMG_LIGHT_RING) &&
+        (uint32_t)(now - hue_at) >= hue_period_ms()) {
         hue_at = now;
         if (++hue_index >= HUE_STEPS) {
             hue_index = 0;
@@ -243,51 +298,57 @@ void led_poll(uint32_t now, uint8_t stage)
         hue_apply(hue_index);
     }
 
-    if (window_count < BLINK_WINDOWS &&
-        (uint32_t)(now - window_at) >= WINDOW_MS) {
-        window_at = now;
-        ++window_count;
-        blink_step = 1;
-        blink_at = now;
-    }
-
-    if (blink_step) {
-        uint8_t hold = (blink_step & 1u) ? BLINK_ON_MS : BLINK_OFF_MS;
-        if ((uint32_t)(now - blink_at) >= hold) {
+    if (light.flags & IMG_LIGHT_WHITE) {
+        if (window_count < BLINK_WINDOWS &&
+            (uint32_t)(now - window_at) >= WINDOW_MS) {
+            window_at = now;
+            ++window_count;
+            blink_step = 1;
             blink_at = now;
-            if (++blink_step > 4u) {
-                blink_step = 0;
-                if (window_count >= BLINK_WINDOWS) {
-                    led_breath_start();
+        }
+
+        if (blink_step) {
+            uint8_t hold = (blink_step & 1u) ? BLINK_ON_MS : BLINK_OFF_MS;
+            if ((uint32_t)(now - blink_at) >= hold) {
+                blink_at = now;
+                if (++blink_step > 4u) {
+                    blink_step = 0;
+                    if (window_count >= BLINK_WINDOWS) {
+                        led_breath_start();
+                    }
                 }
             }
         }
-    }
 
-    if (breath_on && (uint32_t)(now - breath_at) >= BREATH_STEP_MS) {
-        breath_at = now;
-        if (breath_dir) {
-            if (++breath_level >= PWM_STEPS - 1u) {
-                breath_dir = 0;
+        if (breath_on && (uint32_t)(now - breath_at) >= BREATH_STEP_MS) {
+            breath_at = now;
+            if (breath_dir) {
+                if (++breath_level >= PWM_STEPS - 1u) {
+                    breath_dir = 0;
+                }
+            } else if (breath_level) {
+                --breath_level;
+            } else {
+                breath_dir = 1;
             }
-        } else if (breath_level) {
-            --breath_level;
-        } else {
-            breath_dir = 1;
         }
-    }
 
-    if (blink_step) {
-        duty_white = (uint8_t)(((blink_step & 1u) != 0u) ? PWM_STEPS : 0u);
-    } else if (breath_on) {
-        duty_white = breath_level;
+        if (blink_step) {
+            duty_white = (uint8_t)(((blink_step & 1u) != 0u) ? PWM_STEPS : 0u);
+        } else if (breath_on) {
+            duty_white = breath_level;
+        } else {
+            duty_white = 0;
+        }
     } else {
+        blink_step = 0;
+        breath_on = 0;
         duty_white = 0;
     }
 
     if (!(duty_red | duty_green | duty_blue | duty_white)) {
         rgb_off();
-        if (!hue_on && !breath_on) {
+        if (!(light.flags & IMG_LIGHT_RING)) {
             LED_BOOST = 0;
         }
         return;

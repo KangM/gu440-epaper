@@ -14,6 +14,7 @@
 void led_init(void);
 void led_boot_animation(void);
 void led_poll(uint32_t now, uint8_t stage);
+void led_settings_changed(void);
 void led_rgb_resume(void);
 void led_breath_start(void);
 uint8_t led_breathing(void);

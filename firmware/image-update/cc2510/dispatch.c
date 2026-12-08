@@ -2,6 +2,9 @@
 #include "dispatch.h"
 #include "image_store.h"
 #include "panel.h"
+#ifdef IMAGE_ENABLE_LED
+#include "settings.h"
+#endif
 #ifdef IMAGE_ENABLE_OTA
 #include "ota.h"
 #endif
@@ -152,6 +155,22 @@ static uint8_t process(const __xdata uint8_t *request, __xdata uint8_t *response
     case IMG_OP_RESTORE:
         return position || !get16(data) ? IMG_BAD_ARGUMENT :
                image_history_restore(id, get16(data), get32(data + 2));
+    case IMG_OP_SETTINGS:
+        if (position > 1u) {
+            return IMG_BAD_ARGUMENT;
+        }
+#ifdef IMAGE_ENABLE_LED
+        /* Position 0 reads back, 1 writes. The reply always reports what is
+           actually in effect, so the app never guesses what the tag took. */
+        if (position && !settings_apply(data)) {
+            settings_dump(response);
+            return IMG_STORAGE_ERROR;
+        }
+        settings_dump(response);
+        return IMG_OK;
+#else
+        return IMG_BAD_ARGUMENT;
+#endif
     default:
         return IMG_BAD_ARGUMENT;
     }

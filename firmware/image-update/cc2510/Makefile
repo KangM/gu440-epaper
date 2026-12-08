@@ -48,7 +48,7 @@ endif
 ifeq ($(NFC),1)
 ifeq ($(LOWPOWER),1)
 ifneq ($(OTA),1)
-SOURCES += led.c
+SOURCES += led.c settings.c
 CFLAGS += -DIMAGE_ENABLE_LED
 endif
 endif

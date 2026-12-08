@@ -38,6 +38,7 @@
 #define IMG_OP_FW_DATA 10u
 #define IMG_OP_FW_COMMIT 11u
 #define IMG_OP_FW_STATUS 12u
+#define IMG_OP_SETTINGS 13u
 #define IMG_FW_BYTES 0x5800u
 #define IMG_FW_EMPTY 0u
 #define IMG_FW_RECEIVING 1u
@@ -55,6 +56,21 @@
 #define IMG_HOLD_MAGIC 0x5au
 #define IMG_HOLD_UNIT_MS 100u
 #define IMG_HOLD_MAX 245u
+
+/* SETTINGS (13): position 0 reads the light settings back, position 1 writes
+   them. The reply always carries the settings actually in effect, so the app
+   shows what the tag really took rather than what it asked for. Payload:
+     +0 flags   bit0 light on, bit1 colour ring, bit2 white indicator
+     +1 brightness 0..100 %
+     +2 red, +3 green, +4 blue 0..100 % (used when the ring is off)
+     +5 ring step in units of 10 ms (2..100, so 1.9 s .. 96 s per lap)
+     +6, +7 reserved, zero
+   Stored in the external NOR at 0xA000, the first sector past the five image
+   slots, so the choice survives a battery swap. */
+#define IMG_SETTINGS_BYTES 8u
+#define IMG_LIGHT_ON 0x01u
+#define IMG_LIGHT_RING 0x02u
+#define IMG_LIGHT_WHITE 0x04u
 
 #define IMG_OK 0u
 #define IMG_BAD_ARGUMENT 1u
