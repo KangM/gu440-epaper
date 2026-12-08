@@ -46,11 +46,6 @@ static uint32_t commit_at;
 #ifdef IMAGE_LOWPOWER
 static uint32_t listen_at;
 #endif
-#ifdef IMAGE_ENABLE_LED
-/* Windows after boot that get the two-pulse signal before breathing starts. */
-#define LED_BLINK_WINDOWS 5u
-static uint8_t window_count;
-#endif
 
 #ifdef IMAGE_RF_CAPTURE
 #define CAPTURE_FRAMES 7u
@@ -129,22 +124,6 @@ static uint8_t dispatch(const __xdata uint8_t *input, __xdata uint8_t *output)
     return dispatch_sized(input, output, IMG_PAYLOAD_BYTES, IMG_CRC_OFFSET);
 }
 
-#ifdef IMAGE_ENABLE_LED
-/* Runs once per receive window: five windows of two white pulses, then the
-   breathing indicator takes over. */
-static void led_window_tick(void)
-{
-    if (window_count >= LED_BLINK_WINDOWS) {
-        return;
-    }
-    ++window_count;
-    led_window_blink();
-    if (window_count == LED_BLINK_WINDOWS) {
-        led_breath_start();
-    }
-}
-#endif
-
 void main(void)
 {
 #ifdef IMAGE_ENABLE_OTA
@@ -206,8 +185,10 @@ void main(void)
         uint32_t now;
 
 #ifdef IMAGE_ENABLE_LED
-        /* Only advances the breathing envelope; the PWM runs on Timer 3. */
-        led_breath_poll();
+        /* Colour ring, receive-window counter and breathing envelope. The boost
+           rail drops while the external NOR is being accessed, which also hides
+           the flash USART taking over the shared pins. */
+        led_poll(uptime_ms(), (uint8_t)(image_receiving() || image_refresh_pending()));
 #endif
         if (radio_receive(request)) {
 #ifdef IMAGE_RF_CAPTURE
@@ -271,7 +252,7 @@ void main(void)
             && !nfc_awake()
 #endif
 #ifdef IMAGE_ENABLE_LED
-            && !led_breathing()
+            && !led_active()
 #endif
             && radio_sleep_ready()) {
 #ifdef IMAGE_ENABLE_NFC
@@ -287,9 +268,6 @@ void main(void)
             nfc_wake();
 #endif
             listen_at = uptime_ms();
-#ifdef IMAGE_ENABLE_LED
-            led_window_tick();
-#endif
         }
 #endif
     }

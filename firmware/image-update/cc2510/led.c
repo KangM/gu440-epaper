@@ -26,8 +26,14 @@ __sbit __at (0xa2) LED_BOOST; /* P2.2, TPS61023 EN */
 #define T3IE 0x08u
 #define EA 0x80u
 #define PWM_STEPS 32u
-#define ANIM_STEP_MS 20u
+#define HUE_STEPS 96u
+#define HUE_STEP_MS 20u
 #define BREATH_STEP_MS 30u
+#ifndef IMAGE_SLEEP_MS
+#define IMAGE_SLEEP_MS 5000u
+#endif
+#define WINDOW_MS IMAGE_SLEEP_MS
+#define BLINK_WINDOWS 5u
 
 static volatile uint8_t pwm_phase;
 static volatile uint8_t duty_white;
@@ -35,6 +41,11 @@ static volatile uint8_t duty_red;
 static volatile uint8_t duty_green;
 static volatile uint8_t duty_blue;
 static uint8_t pwm_running;
+static uint8_t rgb_on;
+static uint8_t hue_index;
+static uint32_t hue_last;
+static uint8_t window_count;
+static uint32_t window_last;
 static uint8_t breath_on;
 static uint8_t breath_level;
 static uint8_t breath_dir;
@@ -88,10 +99,49 @@ static void pwm_stop(void)
     LED_IEN1 &= (uint8_t)~T3IE;
     LED_IEN0 &= (uint8_t)~EA;
     pwm_running = 0;
-    duty_white = 0;
+}
+
+static void rgb_pins(void)
+{
+    LED_P1SEL &= (uint8_t)~RGB_MASK;
+    LED_P1DIR |= RGB_MASK;
+}
+
+/* One hue lap: red, yellow, green, cyan, blue, magenta, back to red. */
+static void hue_apply(uint8_t index)
+{
+    uint8_t segment = (uint8_t)(index >> 4);
+    uint8_t level = (uint8_t)((index & 15u) * 2u);
+
     duty_red = 0;
     duty_green = 0;
     duty_blue = 0;
+    switch (segment) {
+    case 0:
+        duty_red = 30u;
+        duty_green = level;
+        break;
+    case 1:
+        duty_red = (uint8_t)(30u - level);
+        duty_green = 30u;
+        break;
+    case 2:
+        duty_green = 30u;
+        duty_blue = level;
+        break;
+    case 3:
+        duty_green = (uint8_t)(30u - level);
+        duty_blue = 30u;
+        break;
+    case 4:
+        duty_red = level;
+        duty_blue = 30u;
+        break;
+    default:
+        duty_red = 30u;
+        duty_blue = (uint8_t)(30u - level);
+        break;
+    }
 }
 
 void led_init(void)
@@ -101,91 +151,53 @@ void led_init(void)
     LED_P2SEL &= (uint8_t)~LED_MASK;
     LED_P2DIR |= LED_MASK;
     /* Drive the RGB gates low rather than leaving them as inputs: P1INP resets
-       with pull-ups enabled, which turns all three channels on through the
-       MOSFETs and leaves the LED glowing after the animation. */
+       with pull-ups enabled, which would turn all three channels on through the
+       MOSFETs whenever the boost rail is up. */
     duty_red = 0;
     duty_green = 0;
     duty_blue = 0;
     LED_RED = 0;
     LED_GREEN = 0;
     LED_BLUE = 0;
-    LED_P1SEL &= (uint8_t)~RGB_MASK;
-    LED_P1DIR |= RGB_MASK;
+    rgb_pins();
 }
 
-/* One full hue lap, red to yellow to green to cyan to blue to magenta. */
+/* Startup lap, then the same engine keeps cycling for as long as the tag runs. */
 void led_boot_animation(void)
 {
     uint8_t index;
-    uint8_t segment;
-    uint8_t level;
-    uint8_t red;
-    uint8_t green;
-    uint8_t blue;
 
-    LED_P1SEL &= (uint8_t)~RGB_MASK;
-    LED_P1DIR |= RGB_MASK;
+    rgb_pins();
     LED_BOOST = 1;
     pwm_start();
     wait_ms(3); /* TPS61023 soft start */
-
-    for (index = 0; index < 96u; ++index) {
-        segment = (uint8_t)(index >> 4);
-        level = (uint8_t)((index & 15u) * 2u);
-        red = 0;
-        green = 0;
-        blue = 0;
-        switch (segment) {
-        case 0:
-            red = 30u;
-            green = level;
-            break;
-        case 1:
-            red = (uint8_t)(30u - level);
-            green = 30u;
-            break;
-        case 2:
-            green = 30u;
-            blue = level;
-            break;
-        case 3:
-            green = (uint8_t)(30u - level);
-            blue = 30u;
-            break;
-        case 4:
-            red = level;
-            blue = 30u;
-            break;
-        default:
-            red = 30u;
-            blue = (uint8_t)(30u - level);
-            break;
-        }
-        duty_red = red;
-        duty_green = green;
-        duty_blue = blue;
-        wait_ms(ANIM_STEP_MS);
+    for (index = 0; index < HUE_STEPS; ++index) {
+        hue_apply(index);
+        wait_ms(HUE_STEP_MS);
     }
+    hue_index = 0;
+    hue_last = uptime_ms();
+    rgb_on = 1;
+}
 
-    duty_red = 0;
-    duty_green = 0;
-    duty_blue = 0;
-    LED_BOOST = 0;
-    wait_ms(1);
-    pwm_stop();
-    /* Keep driving the gates low so the pull-ups cannot light the LEDs. */
-    LED_RED = 0;
-    LED_GREEN = 0;
-    LED_BLUE = 0;
-    LED_P1DIR |= RGB_MASK;
+/* The flash driver reprograms P1.5/P1.6/P1.7 for its USART, so the gates have
+   to be handed back after every transfer that touched the external NOR. */
+void led_rgb_resume(void)
+{
+    if (rgb_on) {
+        rgb_pins();
+    }
+}
+
+uint8_t led_active(void)
+{
+    return (uint8_t)(rgb_on || breath_on);
 }
 
 /* Two white pulses, 45 ms on and 70 ms off, for each receive window. */
 void led_window_blink(void)
 {
-    LED_BOOST = 1;
     duty_white = PWM_STEPS;
-    pwm_start();
     wait_ms(45);
     duty_white = 0;
     wait_ms(70);
@@ -193,8 +205,6 @@ void led_window_blink(void)
     wait_ms(45);
     duty_white = 0;
     wait_ms(70);
-    LED_BOOST = 0;
-    pwm_stop();
 }
 
 void led_breath_start(void)
@@ -207,8 +217,6 @@ void led_breath_start(void)
     breath_dir = 1;
     breath_last = uptime_ms();
     duty_white = 0;
-    LED_BOOST = 1;
-    pwm_start();
 }
 
 uint8_t led_breathing(void)
@@ -216,28 +224,51 @@ uint8_t led_breathing(void)
     return breath_on;
 }
 
-/* Only advances the envelope; the PWM itself never stops, so the white LED
-   keeps a steady 397 Hz even while the main loop is busy with flash or radio. */
-void led_breath_poll(void)
+/* Advances the hue ring, the receive-window counter and the breathing envelope.
+   The PWM itself never stops, so the LEDs stay steady while the main loop is
+   busy with flash or radio. `busy` drops the boost rail for the duration of a
+   transfer, which also hides the pins being taken over by the flash USART. */
+void led_poll(uint32_t now, uint8_t busy)
 {
-    uint32_t now;
+    if (busy) {
+        LED_BOOST = 0;
+        return;
+    }
+    led_rgb_resume();
+    if (rgb_on || breath_on) {
+        LED_BOOST = 1;
+    }
 
-    if (!breath_on) {
-        return;
-    }
-    now = uptime_ms();
-    if (now - breath_last < BREATH_STEP_MS) {
-        return;
-    }
-    breath_last = now;
-    if (breath_dir) {
-        if (++breath_level >= PWM_STEPS - 1u) {
-            breath_dir = 0;
+    if (rgb_on && (uint32_t)(now - hue_last) >= HUE_STEP_MS) {
+        hue_last = now;
+        if (++hue_index >= HUE_STEPS) {
+            hue_index = 0;
         }
-    } else if (breath_level) {
-        --breath_level;
-    } else {
-        breath_dir = 1;
+        hue_apply(hue_index);
     }
-    duty_white = breath_level;
+
+    if (window_count < BLINK_WINDOWS) {
+        if ((uint32_t)(now - window_last) >= WINDOW_MS) {
+            window_last = now;
+            ++window_count;
+            led_window_blink();
+            if (window_count == BLINK_WINDOWS) {
+                led_breath_start();
+            }
+        }
+    }
+
+    if (breath_on && (uint32_t)(now - breath_last) >= BREATH_STEP_MS) {
+        breath_last = now;
+        if (breath_dir) {
+            if (++breath_level >= PWM_STEPS - 1u) {
+                breath_dir = 0;
+            }
+        } else if (breath_level) {
+            --breath_level;
+        } else {
+            breath_dir = 1;
+        }
+        duty_white = breath_level;
+    }
 }
