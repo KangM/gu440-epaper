@@ -124,6 +124,17 @@ static uint8_t dispatch(const __xdata uint8_t *input, __xdata uint8_t *output)
     return dispatch_sized(input, output, IMG_PAYLOAD_BYTES, IMG_CRC_OFFSET);
 }
 
+#ifdef IMAGE_ENABLE_LED
+/* 0 idle, 1 writing the external NOR, 2 refreshing the panel. */
+static uint8_t led_stage(void)
+{
+    if (image_receiving()) {
+        return 1;
+    }
+    return (uint8_t)(image_refresh_pending() ? 2u : 0u);
+}
+#endif
+
 void main(void)
 {
 #ifdef IMAGE_ENABLE_OTA
@@ -185,10 +196,10 @@ void main(void)
         uint32_t now;
 
 #ifdef IMAGE_ENABLE_LED
-        /* Colour ring, receive-window counter and breathing envelope. The boost
-           rail drops while the external NOR is being accessed, which also hides
-           the flash USART taking over the shared pins. */
-        led_poll(uptime_ms(), (uint8_t)(image_receiving() || image_refresh_pending()));
+        /* Colour ring, receive-window counter and breathing envelope. While the
+           tag is busy the ring gives way to a solid stage colour, because the
+           RGB gates are the flash USART pins and cannot be modulated then. */
+        led_poll(uptime_ms(), led_stage());
 #endif
         if (radio_receive(request)) {
 #ifdef IMAGE_RF_CAPTURE

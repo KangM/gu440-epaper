@@ -24,7 +24,7 @@ __sbit __at (0xa2) LED_BOOST; /* P2.2, TPS61023 EN */
    and the compare loop need, otherwise the duty resolution collapses. */
 #define PWM_STEPS 32u
 #define SLOT_TICKS 16u
-#define HUE_MAX 24u
+#define HUE_MAX 30u
 #define HUE_STEPS 96u
 #define HUE_STEP_MS 20u
 #define HUE_FRAMES 4u
@@ -83,7 +83,11 @@ static void rgb_off(void)
     LED_WHITE = 0;
 }
 
-/* Six hue segments, 16 steps each: red, yellow, green, cyan, blue, magenta. */
+/* Six hue segments, 16 steps each: red, yellow, green, cyan, blue, magenta.
+   level runs 0..HUE_MAX and HUE_MAX is HUE_STEPS_PER_SEGMENT*2, so the ramps
+   meet exactly at the segment joins; the subtraction is clamped anyway because
+   an unsigned underflow here means "phase < 254" and the channel goes 100% on
+   for a step, which reads as a flash of the wrong colour. */
 static void hue_apply(uint8_t index)
 {
     uint8_t segment = (uint8_t)(index >> 4);
@@ -98,7 +102,7 @@ static void hue_apply(uint8_t index)
         duty_green = level;
         break;
     case 1:
-        duty_red = (uint8_t)(HUE_MAX - level);
+        duty_red = (uint8_t)(HUE_MAX > level ? HUE_MAX - level : 0u);
         duty_green = HUE_MAX;
         break;
     case 2:
@@ -106,7 +110,7 @@ static void hue_apply(uint8_t index)
         duty_blue = level;
         break;
     case 3:
-        duty_green = (uint8_t)(HUE_MAX - level);
+        duty_green = (uint8_t)(HUE_MAX > level ? HUE_MAX - level : 0u);
         duty_blue = HUE_MAX;
         break;
     case 4:
@@ -115,7 +119,7 @@ static void hue_apply(uint8_t index)
         break;
     default:
         duty_red = HUE_MAX;
-        duty_blue = (uint8_t)(HUE_MAX - level);
+        duty_blue = (uint8_t)(HUE_MAX > level ? HUE_MAX - level : 0u);
         break;
     }
 }
@@ -203,14 +207,30 @@ uint8_t led_breathing(void)
 }
 
 /* Advances the hue ring, the receive-window counter, the white pulse train and
-   the breathing envelope, then emits one PWM frame. `busy` drops the boost rail
-   while the external NOR is being accessed, which also keeps the RGB gates out
-   of the way while the flash USART owns those pins. */
-void led_poll(uint32_t now, uint8_t busy)
+   the breathing envelope, then emits one PWM frame.
+
+   `stage` is 0 while idle, 1 while an image is being written to the external
+   NOR and 2 while the panel is refreshing. Those two replace the rotation with
+   a solid colour: green for the transfer, blue for the refresh. Programming the
+   NOR needs P1.5/P1.6/P1.7 for the USART, so the pin state only holds between
+   the driver's open/close pairs; the refresh never touches the bus, so blue is
+   perfectly steady. */
+void led_poll(uint32_t now, uint8_t stage)
 {
-    if (busy) {
-        LED_BOOST = 0;
-        rgb_off();
+    if (stage) {
+        rgb_dir();
+        LED_RED = 0;
+        LED_GREEN = stage == 1u;
+        LED_BLUE = stage == 2u;
+        LED_WHITE = 0;
+        LED_BOOST = 1;
+        /* No PWM frame here: keeping the loop fast matters more than exact
+           brightness while a transfer is in flight. Postpone the indicators so
+           the white pulses do not fire in the middle of one. */
+        window_at = now;
+        if (blink_step) {
+            blink_at = now;
+        }
         return;
     }
     rgb_dir();
