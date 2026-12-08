@@ -53,6 +53,15 @@ CFLAGS += -DIMAGE_ENABLE_LED
 endif
 endif
 endif
+# 电流底噪探针：只有时钟和 PM2，不链任何业务模块。覆盖上面所有配置。
+ifeq ($(MINIMAL),1)
+BUILD := build-minimal
+SOURCES := minimal.c hardware.c lowpower.c
+CFLAGS := -mmcs51 --model-large --std-c11 --opt-code-size \
+          --code-loc 0x0800 --code-size 0x57f0 --xram-loc 0xf600 --xram-size 0x07a2 \
+          -DIMAGE_LOWPOWER -DIMAGE_SLEEP_MS=$(if $(SLEEP_MS),$(SLEEP_MS),5000)
+endif
+
 OBJECTS := $(SOURCES:%.c=$(BUILD)/%.rel) $(BUILD)/boot_vectors.rel \
            $(BUILD)/flash_trigger.rel $(NFC_OBJECT)
 
