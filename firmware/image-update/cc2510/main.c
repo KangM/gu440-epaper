@@ -3,6 +3,9 @@
 #include "image_store.h"
 #include "panel.h"
 #include "radio.h"
+#ifdef IMAGE_ENABLE_LED
+#include "led.h"
+#endif
 #ifdef IMAGE_ENABLE_OTA
 #include "ota.h"
 #endif
@@ -42,6 +45,11 @@ static uint32_t last_stage;
 static uint32_t commit_at;
 #ifdef IMAGE_LOWPOWER
 static uint32_t listen_at;
+#endif
+#ifdef IMAGE_ENABLE_LED
+/* Windows after boot that get the two-pulse signal before breathing starts. */
+#define LED_BLINK_WINDOWS 5u
+static uint8_t window_count;
 #endif
 
 #ifdef IMAGE_RF_CAPTURE
@@ -121,12 +129,31 @@ static uint8_t dispatch(const __xdata uint8_t *input, __xdata uint8_t *output)
     return dispatch_sized(input, output, IMG_PAYLOAD_BYTES, IMG_CRC_OFFSET);
 }
 
+#ifdef IMAGE_ENABLE_LED
+/* Runs once per receive window: five windows of two white pulses, then the
+   breathing indicator takes over. */
+static void led_window_tick(void)
+{
+    if (window_count >= LED_BLINK_WINDOWS) {
+        return;
+    }
+    ++window_count;
+    led_window_blink();
+    if (window_count == LED_BLINK_WINDOWS) {
+        led_breath_start();
+    }
+}
+#endif
+
 void main(void)
 {
 #ifdef IMAGE_ENABLE_OTA
     ota_trial_feed();
 #endif
     panel_init();
+#ifdef IMAGE_ENABLE_LED
+    led_init();
+#endif
     report.signature = 0xd8u;
     report.initialized = 0;
     report.valid_frames = 0;
@@ -143,6 +170,10 @@ void main(void)
         for (;;) {
         }
     }
+#ifdef IMAGE_ENABLE_LED
+    /* Colour lap before the flash rail and its shared pins come up. */
+    led_boot_animation();
+#endif
 #ifdef PANEL_SELFTEST
     /* The experiment owns the glass until the next power cycle. */
     panel_selftest();
@@ -174,6 +205,14 @@ void main(void)
     for (;;) {
         uint32_t now;
 
+#ifdef IMAGE_ENABLE_LED
+        /* Drives one PWM slice; returns immediately when not breathing. Skip it
+           while a transfer or refresh is in flight so the 15 ms slices do not
+           stretch the NFC and radio polling interval. */
+        if (!image_receiving() && !image_refresh_pending()) {
+            led_breath_poll();
+        }
+#endif
         if (radio_receive(request)) {
 #ifdef IMAGE_RF_CAPTURE
             capture_request();
@@ -235,6 +274,9 @@ void main(void)
 #ifdef IMAGE_ENABLE_NFC
             && !nfc_awake()
 #endif
+#ifdef IMAGE_ENABLE_LED
+            && !led_breathing()
+#endif
             && radio_sleep_ready()) {
 #ifdef IMAGE_ENABLE_NFC
             if (!nfc_prepare_sleep()) {
@@ -249,6 +291,9 @@ void main(void)
             nfc_wake();
 #endif
             listen_at = uptime_ms();
+#ifdef IMAGE_ENABLE_LED
+            led_window_tick();
+#endif
         }
 #endif
     }
