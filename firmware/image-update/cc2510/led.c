@@ -1,13 +1,13 @@
 #include "hardware.h"
 #include "led.h"
 
-/* TI SWRS055G §12.3 port and timer registers. */
-__sfr __at (0xa8) LED_IEN0;
-__sfr __at (0xb8) LED_IEN1;
-__sfr __at (0x96) LED_T3CTL;
-__sfr __at (0xf4) LED_P1SEL;
+/* Port registers only. TI SWRS055G §12.3. Everything here mirrors
+   firmware/rgb-drift/rgb_drift.c, which is the reference implementation the
+   hardware was validated with: free-running Timer 1, synchronous PWM phases,
+   no interrupts. The CC2510 has no hardware PWM on P1.5/P1.6/P1.7, and an
+   interrupt-driven variant needs the Timer 3 vector, which is easy to get
+   wrong and silently never fires. */
 __sfr __at (0xfe) LED_P1DIR;
-__sfr __at (0xf5) LED_P2SEL;
 __sfr __at (0xff) LED_P2DIR;
 __sbit __at (0x95) LED_RED;   /* P1.5, flash SCK */
 __sbit __at (0x96) LED_BLUE;  /* P1.6, flash MOSI */
@@ -19,37 +19,39 @@ __sbit __at (0xa2) LED_BOOST; /* P2.2, TPS61023 EN */
 #define LED_MASK 0x06u
 /* 26 MHz / 128 keeps Timer 1 at 203 counts per millisecond. */
 #define TICKS_PER_MS 203u
-/* Timer 3 runs at 26 MHz / 8. An 8-bit overflow every 256 counts is 12.7 kHz,
-   so 32 software-PWM steps land at 397 Hz, far above visible flicker. */
-#define T3_DIV_8_START_OVFIM 0x74u
-#define T3_OVF 0x08u
-#define T3IE 0x08u
-#define EA 0x80u
+/* One PWM frame is 32 phases of 16 ticks (79 us): 394 Hz carrier, 2.5 ms per
+   frame. The slot has to stay well above the ~40 clocks the four bit writes
+   and the compare loop need, otherwise the duty resolution collapses. */
 #define PWM_STEPS 32u
+#define SLOT_TICKS 16u
+#define HUE_MAX 24u
 #define HUE_STEPS 96u
 #define HUE_STEP_MS 20u
-#define BREATH_STEP_MS 30u
+#define HUE_FRAMES 4u
+#define BREATH_STEP_MS 25u
+#define BLINK_ON_MS 45u
+#define BLINK_OFF_MS 70u
+#define BLINK_WINDOWS 5u
 #ifndef IMAGE_SLEEP_MS
 #define IMAGE_SLEEP_MS 5000u
 #endif
 #define WINDOW_MS IMAGE_SLEEP_MS
-#define BLINK_WINDOWS 5u
 
-static volatile uint8_t pwm_phase;
-static volatile uint8_t duty_white;
-static volatile uint8_t duty_red;
-static volatile uint8_t duty_green;
-static volatile uint8_t duty_blue;
-static uint8_t pwm_running;
-static uint8_t rgb_on;
+static uint8_t duty_red;
+static uint8_t duty_green;
+static uint8_t duty_blue;
+static uint8_t duty_white;
+static uint8_t hue_on;
 static uint8_t hue_index;
-static uint32_t hue_last;
+static uint32_t hue_at;
 static uint8_t window_count;
-static uint32_t window_last;
+static uint32_t window_at;
+static uint8_t blink_step;
+static uint32_t blink_at;
 static uint8_t breath_on;
 static uint8_t breath_level;
 static uint8_t breath_dir;
-static uint32_t breath_last;
+static uint32_t breath_at;
 
 static void wait_ms(uint8_t delay)
 {
@@ -58,56 +60,30 @@ static void wait_ms(uint8_t delay)
     }
 }
 
-/* The PWM free-runs on the timer, so the main loop only ever writes a duty
-   value; nothing here blocks and nothing has to be called at a fixed rate. */
-void led_pwm_isr(void) __interrupt (11)
+static void wait_until(uint16_t start, uint16_t ticks)
 {
-    uint8_t phase;
-
-    LED_T3CTL &= (uint8_t)~T3_OVF;
-    phase = (uint8_t)(pwm_phase + 1u);
-    if (phase >= PWM_STEPS) {
-        phase = 0;
+    while ((uint16_t)(timer_ticks() - start) < ticks) {
     }
-    pwm_phase = phase;
-    LED_WHITE = phase < duty_white;
-    LED_RED = phase < duty_red;
-    LED_GREEN = phase < duty_green;
-    LED_BLUE = phase < duty_blue;
 }
 
-static void pwm_start(void)
+static void rgb_dir(void)
 {
-    if (pwm_running) {
-        return;
-    }
-    pwm_phase = 0;
-    /* The rest of the firmware leaves global interrupts off and polls, so the
-       frame is enabled here and dropped again in pwm_stop. */
-    LED_IEN1 |= T3IE;
-    LED_IEN0 |= EA;
-    LED_T3CTL = T3_DIV_8_START_OVFIM;
-    pwm_running = 1;
-}
-
-static void pwm_stop(void)
-{
-    if (!pwm_running) {
-        return;
-    }
-    LED_T3CTL = 0;
-    LED_IEN1 &= (uint8_t)~T3IE;
-    LED_IEN0 &= (uint8_t)~EA;
-    pwm_running = 0;
-}
-
-static void rgb_pins(void)
-{
-    LED_P1SEL &= (uint8_t)~RGB_MASK;
+    /* P1SEL stays alone: spi_flash_open() sets it for the USART and
+       spi_flash_close() clears it again. Touching P1SEL here would either
+       steal the bus from the flash or leave the gates hanging as inputs,
+       where P1INP's pull-ups would turn all three channels on. */
     LED_P1DIR |= RGB_MASK;
 }
 
-/* One hue lap: red, yellow, green, cyan, blue, magenta, back to red. */
+static void rgb_off(void)
+{
+    LED_RED = 0;
+    LED_GREEN = 0;
+    LED_BLUE = 0;
+    LED_WHITE = 0;
+}
+
+/* Six hue segments, 16 steps each: red, yellow, green, cyan, blue, magenta. */
 static void hue_apply(uint8_t index)
 {
     uint8_t segment = (uint8_t)(index >> 4);
@@ -118,29 +94,48 @@ static void hue_apply(uint8_t index)
     duty_blue = 0;
     switch (segment) {
     case 0:
-        duty_red = 30u;
+        duty_red = HUE_MAX;
         duty_green = level;
         break;
     case 1:
-        duty_red = (uint8_t)(30u - level);
-        duty_green = 30u;
+        duty_red = (uint8_t)(HUE_MAX - level);
+        duty_green = HUE_MAX;
         break;
     case 2:
-        duty_green = 30u;
+        duty_green = HUE_MAX;
         duty_blue = level;
         break;
     case 3:
-        duty_green = (uint8_t)(30u - level);
-        duty_blue = 30u;
+        duty_green = (uint8_t)(HUE_MAX - level);
+        duty_blue = HUE_MAX;
         break;
     case 4:
         duty_red = level;
-        duty_blue = 30u;
+        duty_blue = HUE_MAX;
         break;
     default:
-        duty_red = 30u;
-        duty_blue = (uint8_t)(30u - level);
+        duty_red = HUE_MAX;
+        duty_blue = (uint8_t)(HUE_MAX - level);
         break;
+    }
+}
+
+/* Emits one complete frame and blocks for its 2.5 ms. The caller runs it once
+   per main-loop pass, so the light is continuous; if the loop is slow the
+   brightness dips uniformly instead of flickering. */
+static void frame(void)
+{
+    uint16_t start = timer_ticks();
+    uint16_t deadline = SLOT_TICKS;
+    uint8_t phase;
+
+    for (phase = 0; phase < PWM_STEPS; ++phase) {
+        LED_RED = phase < duty_red;
+        LED_GREEN = phase < duty_green;
+        LED_BLUE = phase < duty_blue;
+        LED_WHITE = phase < duty_white;
+        wait_until(start, deadline);
+        deadline = (uint16_t)(deadline + SLOT_TICKS);
     }
 }
 
@@ -148,63 +143,47 @@ void led_init(void)
 {
     LED_WHITE = 0;
     LED_BOOST = 0;
-    LED_P2SEL &= (uint8_t)~LED_MASK;
+    rgb_off();
     LED_P2DIR |= LED_MASK;
-    /* Drive the RGB gates low rather than leaving them as inputs: P1INP resets
-       with pull-ups enabled, which would turn all three channels on through the
-       MOSFETs whenever the boost rail is up. */
+    rgb_dir();
     duty_red = 0;
     duty_green = 0;
     duty_blue = 0;
-    LED_RED = 0;
-    LED_GREEN = 0;
-    LED_BLUE = 0;
-    rgb_pins();
+    duty_white = 0;
 }
 
-/* Startup lap, then the same engine keeps cycling for as long as the tag runs. */
+/* One colour lap at boot, before the flash rail and its shared pins come up. */
 void led_boot_animation(void)
 {
     uint8_t index;
+    uint8_t repeat;
 
-    rgb_pins();
+    rgb_dir();
     LED_BOOST = 1;
-    pwm_start();
     wait_ms(3); /* TPS61023 soft start */
     for (index = 0; index < HUE_STEPS; ++index) {
         hue_apply(index);
-        wait_ms(HUE_STEP_MS);
+        duty_white = 0;
+        for (repeat = 0; repeat < HUE_FRAMES; ++repeat) {
+            frame();
+        }
     }
     hue_index = 0;
-    hue_last = uptime_ms();
-    rgb_on = 1;
+    hue_at = uptime_ms();
+    window_at = hue_at;
+    hue_on = 1;
 }
 
-/* The flash driver reprograms P1.5/P1.6/P1.7 for its USART, so the gates have
-   to be handed back after every transfer that touched the external NOR. */
+/* The flash driver reprograms P1.5/P1.6/P1.7 for its USART and clears the
+   direction bits when it closes, so the gates have to be claimed again. */
 void led_rgb_resume(void)
 {
-    if (rgb_on) {
-        rgb_pins();
-    }
+    rgb_dir();
 }
 
 uint8_t led_active(void)
 {
-    return (uint8_t)(rgb_on || breath_on);
-}
-
-/* Two white pulses, 45 ms on and 70 ms off, for each receive window. */
-void led_window_blink(void)
-{
-    duty_white = PWM_STEPS;
-    wait_ms(45);
-    duty_white = 0;
-    wait_ms(70);
-    duty_white = PWM_STEPS;
-    wait_ms(45);
-    duty_white = 0;
-    wait_ms(70);
+    return (uint8_t)(hue_on || breath_on || blink_step);
 }
 
 void led_breath_start(void)
@@ -215,8 +194,7 @@ void led_breath_start(void)
     breath_on = 1;
     breath_level = 0;
     breath_dir = 1;
-    breath_last = uptime_ms();
-    duty_white = 0;
+    breath_at = uptime_ms();
 }
 
 uint8_t led_breathing(void)
@@ -224,42 +202,50 @@ uint8_t led_breathing(void)
     return breath_on;
 }
 
-/* Advances the hue ring, the receive-window counter and the breathing envelope.
-   The PWM itself never stops, so the LEDs stay steady while the main loop is
-   busy with flash or radio. `busy` drops the boost rail for the duration of a
-   transfer, which also hides the pins being taken over by the flash USART. */
+/* Advances the hue ring, the receive-window counter, the white pulse train and
+   the breathing envelope, then emits one PWM frame. `busy` drops the boost rail
+   while the external NOR is being accessed, which also keeps the RGB gates out
+   of the way while the flash USART owns those pins. */
 void led_poll(uint32_t now, uint8_t busy)
 {
     if (busy) {
         LED_BOOST = 0;
+        rgb_off();
         return;
     }
-    led_rgb_resume();
-    if (rgb_on || breath_on) {
-        LED_BOOST = 1;
-    }
+    rgb_dir();
 
-    if (rgb_on && (uint32_t)(now - hue_last) >= HUE_STEP_MS) {
-        hue_last = now;
+    if (hue_on && (uint32_t)(now - hue_at) >= HUE_STEP_MS) {
+        hue_at = now;
         if (++hue_index >= HUE_STEPS) {
             hue_index = 0;
         }
         hue_apply(hue_index);
     }
 
-    if (window_count < BLINK_WINDOWS) {
-        if ((uint32_t)(now - window_last) >= WINDOW_MS) {
-            window_last = now;
-            ++window_count;
-            led_window_blink();
-            if (window_count == BLINK_WINDOWS) {
-                led_breath_start();
+    if (window_count < BLINK_WINDOWS &&
+        (uint32_t)(now - window_at) >= WINDOW_MS) {
+        window_at = now;
+        ++window_count;
+        blink_step = 1;
+        blink_at = now;
+    }
+
+    if (blink_step) {
+        uint8_t hold = (blink_step & 1u) ? BLINK_ON_MS : BLINK_OFF_MS;
+        if ((uint32_t)(now - blink_at) >= hold) {
+            blink_at = now;
+            if (++blink_step > 4u) {
+                blink_step = 0;
+                if (window_count >= BLINK_WINDOWS) {
+                    led_breath_start();
+                }
             }
         }
     }
 
-    if (breath_on && (uint32_t)(now - breath_last) >= BREATH_STEP_MS) {
-        breath_last = now;
+    if (breath_on && (uint32_t)(now - breath_at) >= BREATH_STEP_MS) {
+        breath_at = now;
         if (breath_dir) {
             if (++breath_level >= PWM_STEPS - 1u) {
                 breath_dir = 0;
@@ -269,6 +255,23 @@ void led_poll(uint32_t now, uint8_t busy)
         } else {
             breath_dir = 1;
         }
-        duty_white = breath_level;
     }
+
+    if (blink_step) {
+        duty_white = (uint8_t)(((blink_step & 1u) != 0u) ? PWM_STEPS : 0u);
+    } else if (breath_on) {
+        duty_white = breath_level;
+    } else {
+        duty_white = 0;
+    }
+
+    if (!(duty_red | duty_green | duty_blue | duty_white)) {
+        rgb_off();
+        if (!hue_on && !breath_on) {
+            LED_BOOST = 0;
+        }
+        return;
+    }
+    LED_BOOST = 1;
+    frame();
 }
