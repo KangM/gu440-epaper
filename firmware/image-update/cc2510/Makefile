@@ -27,6 +27,8 @@ BUILD := $(BUILD)-lowpower-$(SLEEP_MS)ms
 SOURCES += lowpower.c
 CFLAGS += -DIMAGE_LOWPOWER -DIMAGE_SLEEP_MS=$(SLEEP_MS)
 CFLAGS := $(subst --xram-size 0x0900,--xram-size 0x07a2,$(CFLAGS))
+# 指示灯的代码要塞进已经写满的 0x57f0，只能让链接器优先压体积。
+CFLAGS := $(subst --opt-code-speed,--opt-code-size,$(CFLAGS))
 ifeq ($(FD_WAKE),1)
 BUILD := $(BUILD)-fd
 CFLAGS += -DIMAGE_FD_WAKE
@@ -40,6 +42,16 @@ CFLAGS := $(subst --opt-code-speed,--opt-code-size,$(CFLAGS))
 OTA_BOOT = $(BUILD)/ota_boot.ihx
 OTA_BOOT_FLAGS := -mmcs51 --model-small --std-c11 --opt-code-size \
                   --code-loc 0x00a4 --code-size 0x074c
+endif
+# 白光与呼吸指示只在带 NFC 的低功耗构建里启用：OTA 变体的应用区已经贴着
+# 0x5FF0 的触发字节，没有容纳额外代码的空间。
+ifeq ($(NFC),1)
+ifeq ($(LOWPOWER),1)
+ifneq ($(OTA),1)
+SOURCES += led.c
+CFLAGS += -DIMAGE_ENABLE_LED
+endif
+endif
 endif
 OBJECTS := $(SOURCES:%.c=$(BUILD)/%.rel) $(BUILD)/boot_vectors.rel \
            $(BUILD)/flash_trigger.rel $(NFC_OBJECT)
