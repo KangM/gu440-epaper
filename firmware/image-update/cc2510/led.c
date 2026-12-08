@@ -37,7 +37,6 @@ static void wait_ms(uint8_t delay)
 /* Software PWM over one colour, one step of the ramp at a time. */
 static void pwm_periods(uint8_t red, uint8_t green, uint8_t blue, uint8_t periods)
 {
-    uint8_t period;
     uint8_t step;
 
     while (periods--) {
