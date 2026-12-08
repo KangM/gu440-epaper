@@ -206,12 +206,8 @@ void main(void)
         uint32_t now;
 
 #ifdef IMAGE_ENABLE_LED
-        /* Drives one PWM slice; returns immediately when not breathing. Skip it
-           while a transfer or refresh is in flight so the 15 ms slices do not
-           stretch the NFC and radio polling interval. */
-        if (!image_receiving() && !image_refresh_pending()) {
-            led_breath_poll();
-        }
+        /* Only advances the breathing envelope; the PWM runs on Timer 3. */
+        led_breath_poll();
 #endif
         if (radio_receive(request)) {
 #ifdef IMAGE_RF_CAPTURE
