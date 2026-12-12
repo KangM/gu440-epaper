@@ -63,10 +63,17 @@ __sfr __at (0xfd) OFF_P0DIR;
 #define IMAGE_AUTO_OFF_S 100
 #endif
 
+/* 关机分三段走，每段都能在板子上用眼睛分开：
+   0 待机（P0.2 全程三态） -> 1 白光稳定亮 1 s -> 2 P0.2 输出高 1.5 s
+   -> 3 放开回三态。第 1 段是预告，也是"固件还活着"的凭据：只要灯还亮着，
+   就能确定 MCU 没被断电；灯一灭，就只能是底板把 3.3 V 切了。 */
+#define OFF_WARN_MS 1000UL
+#define OFF_PULSE_MS 1500UL
+
 static uint32_t off_at;
-static uint32_t off_press_at;
-static uint8_t off_done;
-static uint8_t off_released;
+static uint32_t off_warn_at;
+static uint32_t off_pulse_at;
+static uint8_t off_state;
 static uint8_t off_enabled = 1;
 
 /* Key 是底板的按键输入，空闲时被上拉到电池电压（满电 4.2 V），而这里只有
@@ -95,10 +102,6 @@ static void off_press(void)
     OFF_P0 |= 0x04;                 /* 锁存高 */
     OFF_P0DIR |= 0x04;              /* 输出高：MOS 导通，Key 落地 */
 }
-
-/* 按住多久算一次短按。人手指一般 100~300 ms；再长可能落进芯片的长按逻辑
-   （长按往往是强制关机或干脆不响应），所以取一手干净的短按。 */
-#define OFF_PRESS_MS 500UL
 
 static void off_init(void)
 {
@@ -274,17 +277,23 @@ void main(void)
         uint32_t now;
 
 #ifdef IMAGE_AUTO_OFF
-        /* 已经交过一次短按：灯保持常亮，主循环只守这一帧。若底板认了这次
-           按键，3.3 V 会被放掉、灯灭；若灯还亮着，说明这次短按没被接受。 */
-        if (off_done) {
+        /* 关机流程一旦开始，主循环就只干这一件事：不再收帧、不再跑 NFC，
+           免得把一次刷新切在半路。三段各管一个定时器。 */
+        if (off_state) {
             now = uptime_ms();
-            if (!off_released &&
-                (uint32_t)(now - off_press_at) >= OFF_PRESS_MS) {
-                off_release();
-                off_released = 1;
+            if (off_state == 1) {
+                if ((uint32_t)(now - off_warn_at) >= OFF_WARN_MS) {
+                    off_press();        /* 白光已经亮够 1 s，给 Key 高电平 */
+                    off_pulse_at = now;
+                    off_state = 2;
+                }
+            } else if (off_state == 2 &&
+                       (uint32_t)(now - off_pulse_at) >= OFF_PULSE_MS) {
+                off_release();          /* 脉冲收回，不能一直压着 Key */
+                off_state = 3;
             }
 #ifdef IMAGE_ENABLE_LED
-            led_poll(now, 0);
+            led_poll(now, 0);           /* 白光常亮：灯灭只可能来自断电 */
 #endif
             continue;
         }
@@ -326,18 +335,16 @@ void main(void)
 #endif
         now = uptime_ms();
 #ifdef IMAGE_AUTO_OFF
-        /* 到点后拉低并一直保持：底板要看到连续 2 s 低电平才切 3.3 V，断电后
-           MCU 跟着一起停，所以这里不需要再收回。传输和刷屏进行中先不动，
+        /* 到点先把白光点亮，1 s 之后才真正去动 Key。传输和刷屏进行中先不动，
            避免把一次刷新切在半路。 */
-        if (off_enabled && !off_done && now >= off_at &&
+        if (off_enabled && !off_state && now >= off_at &&
             !image_receiving() && !image_refresh_pending()) {
             radio_stop();
 #ifdef IMAGE_ENABLE_LED
-            led_hold_on();          /* 先切成常亮，再拉低：灯灭即断电 */
+            led_hold_on();          /* 白光稳定常亮：断电前的 1 s 预告 */
 #endif
-            off_press();            /* 短按一次 KEY */
-            off_press_at = now;
-            off_done = 1;
+            off_warn_at = now;
+            off_state = 1;
         }
 #endif
 #ifdef IMAGE_ENABLE_OTA

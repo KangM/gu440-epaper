@@ -165,10 +165,10 @@ static void frame(void)
     }
 }
 
-/* Set once the auto-off pin has been pulled low. The base board answers with a
-   2 s low-level check and cuts 3.3 V, so the light has to stay solidly on: dark
-   must then be caused by the rail disappearing, not by the firmware. Breathing
-   is out because its near-black notch reads as "off" to the eye. */
+/* Set once the auto-off sequence starts. The base board answers by cutting
+   3.3 V, so the light has to stay solidly on: dark must then be caused by the
+   rail disappearing, not by the firmware. Breathing is out because its
+   near-black notch reads as "off" to the eye. */
 static uint8_t hold_on;
 
 void led_hold_on(void)
