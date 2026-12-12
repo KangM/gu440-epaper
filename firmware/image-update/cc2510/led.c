@@ -165,17 +165,22 @@ static void frame(void)
     }
 }
 
-/* Set once the auto-off pin has been pulled low. Breathing passes through a
-   near-black notch every cycle, so without a latch "dark" would be ambiguous
-   when watching the board by eye. */
-static uint8_t hard_off;
+/* Set once the auto-off pin has been pulled low. The base board answers with a
+   2 s low-level check and cuts 3.3 V, so the light has to stay solidly on: dark
+   must then be caused by the rail disappearing, not by the firmware. Breathing
+   is out because its near-black notch reads as "off" to the eye. */
+static uint8_t hold_on;
 
-void led_all_off(void)
+void led_hold_on(void)
 {
-    hard_off = 1;
-    rgb_off();
-    LED_WHITE = 0;
-    LED_BOOST = 0;
+    hold_on = 1;
+    rgb_dir();
+    duty_red = 0;
+    duty_green = 0;
+    duty_blue = 0;
+    duty_white = PWM_STEPS;
+    LED_BOOST = 1;
+    frame();
 }
 
 void led_init(void)
@@ -278,8 +283,16 @@ uint8_t led_breathing(void)
    perfectly steady. */
 void led_poll(uint32_t now, uint8_t stage)
 {
-    if (hard_off) {
-        return;             /* pins already released by led_all_off() */
+    if (hold_on) {
+        /* 白光满占空比常亮，三色全灭：亮 = 3.3 V 还在，灭 = 底板切电。 */
+        rgb_dir();
+        duty_red = 0;
+        duty_green = 0;
+        duty_blue = 0;
+        duty_white = PWM_STEPS;
+        LED_BOOST = 1;
+        frame();
+        return;
     }
 
     if (!(light.flags & IMG_LIGHT_ON)) {

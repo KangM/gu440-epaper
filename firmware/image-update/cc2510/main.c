@@ -237,11 +237,12 @@ void main(void)
         uint32_t now;
 
 #ifdef IMAGE_AUTO_OFF
-        /* 关机脚已经交给底板：灯全灭、射频收摊，之后主循环只睡不干活。
-           底板在 2 s 内切电则整板电流归零；如果灯黑了电流还在，剩下的
-           读数就只可能是外部器件（面板/闪存/NFC）的静态漏电。 */
+        /* 关机脚已经交给底板，但 MCU 还活着：白光改成稳定常亮，主循环只守着
+           这一帧。底板 2 s 后切电，灯才会灭 —— 所以"灭"就是断电的证据。 */
         if (off_done) {
-            lowpower_sleep();
+#ifdef IMAGE_ENABLE_LED
+            led_poll(uptime_ms(), 0);
+#endif
             continue;
         }
 #endif
@@ -289,7 +290,7 @@ void main(void)
             !image_receiving() && !image_refresh_pending()) {
             radio_stop();
 #ifdef IMAGE_ENABLE_LED
-            led_all_off();          /* 拉低前先熄灯：黑 → 断电的顺序可分辨 */
+            led_hold_on();          /* 先切成常亮，再拉低：灯灭即断电 */
 #endif
             OFF_PIN = 0;
             off_done = 1;
