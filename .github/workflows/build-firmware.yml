@@ -28,6 +28,7 @@ env:
     lowpower-800|build-nfc-lowpower-800ms|NFC=1 LOWPOWER=1 SLEEP_MS=800
     lowpower-1600|build-nfc-lowpower-1600ms|NFC=1 LOWPOWER=1 SLEEP_MS=1600
     lowpower-5000|build-nfc-lowpower-5000ms|NFC=1 LOWPOWER=1
+    lowpower-off10|build-nfc-lowpower-5000ms-off10s|NFC=1 LOWPOWER=1 AUTO_OFF_S=10
     lowpower-fd|build-nfc-lowpower-5000ms-fd|NFC=1 LOWPOWER=1 FD_WAKE=1
     capture|build-nfc-capture|NFC=1 RF_CAPTURE=1
     selftest|build-nfc-selftest|NFC=1 TEST=1

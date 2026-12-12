@@ -48,6 +48,36 @@ static uint32_t commit_at;
 static uint32_t listen_at;
 #endif
 
+#ifdef IMAGE_AUTO_OFF
+/* 底板的关机电路认低电平，这里只负责到点把它拉下去。
+   P0.2 是这颗芯片上唯一真正空着的脚：P0.3/P0.5 是面板 SPI，P0.4/P0.6 是
+   NFC 的总线，P1.0 管闪存与 NFC 供电，P1.1 是 FD 采样输入，P1.2~P1.7 归
+   面板与闪存，P2.0 是面板复位，P2.1/P2.2 是白灯与升压。
+   P0.2 既不做外设（P0SEL 只置了 0x28），也不在任何 P0DIR/P0INP 掩码里。 */
+__sfr __at (0xf3) OFF_P0SEL;
+__sfr __at (0xfd) OFF_P0DIR;
+__sbit __at (0x82) OFF_PIN;
+
+#ifndef IMAGE_AUTO_OFF_S
+#define IMAGE_AUTO_OFF_S 100
+#endif
+
+static uint32_t off_at;
+static uint8_t off_done;
+
+static void off_init(void)
+{
+    if (IMAGE_AUTO_OFF_S == 0) {
+        off_done = 1;                /* 0 表示不启用 */
+        return;
+    }
+    OFF_P0SEL &= (uint8_t)~0x04;
+    OFF_P0DIR |= 0x04;
+    OFF_PIN = 1;                    /* 平时保持高，底板只认持续低电平 */
+    off_at = uptime_ms() + (uint32_t)IMAGE_AUTO_OFF_S * 1000UL;
+}
+#endif
+
 #ifdef IMAGE_RF_CAPTURE
 #define CAPTURE_FRAMES 7u
 #define CAPTURE_RECORD_BYTES (IMG_FRAME_BYTES + 2u)
@@ -161,6 +191,10 @@ void main(void)
         for (;;) {
         }
     }
+#ifdef IMAGE_AUTO_OFF
+    /* 从时钟起来开始算，开机动画也算在这段里。 */
+    off_init();
+#endif
 #ifdef IMAGE_ENABLE_LED
     /* Light settings live in the external NOR, so they have to be read before
        the boot animation decides what to show. Timer 1 is already running,
@@ -236,6 +270,16 @@ void main(void)
 #endif
 #endif
         now = uptime_ms();
+#ifdef IMAGE_AUTO_OFF
+        /* 到点后拉低并一直保持：底板要看到连续 2 s 低电平才切 3.3 V，断电后
+           MCU 跟着一起停，所以这里不需要再收回。传输和刷屏进行中先不动，
+           避免把一次刷新切在半路。 */
+        if (!off_done && now >= off_at &&
+            !image_receiving() && !image_refresh_pending()) {
+            OFF_PIN = 0;
+            off_done = 1;
+        }
+#endif
 #ifdef IMAGE_ENABLE_OTA
         ota_tick(now);
 #endif

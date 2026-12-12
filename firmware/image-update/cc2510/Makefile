@@ -50,6 +50,13 @@ ifeq ($(LOWPOWER),1)
 ifneq ($(OTA),1)
 SOURCES += led.c settings.c
 CFLAGS += -DIMAGE_ENABLE_LED
+# 开机 AUTO_OFF_S 秒后把 P0.2 拉低，底板见到持续低电平就切 3.3 V。
+# 0 表示不启用；非 100 时构建名带后缀，免得覆盖默认产物。
+AUTO_OFF_S ?= 100
+CFLAGS += -DIMAGE_AUTO_OFF -DIMAGE_AUTO_OFF_S=$(AUTO_OFF_S)
+ifneq ($(AUTO_OFF_S),100)
+BUILD := $(BUILD)-off$(AUTO_OFF_S)s
+endif
 endif
 endif
 endif
