@@ -55,6 +55,7 @@ static uint32_t listen_at;
    面板与闪存，P2.0 是面板复位，P2.1/P2.2 是白灯与升压。
    P0.2 既不做外设（P0SEL 只置了 0x28），也不在任何 P0DIR/P0INP 掩码里。 */
 __sfr __at (0x80) OFF_P0;      /* P0 data: byte access, P0.2 must not be a bit */
+__sfr __at (0x8f) OFF_P0INP;   /* 1 = three-state input, 0 = pull-up/down */
 __sfr __at (0xf3) OFF_P0SEL;
 __sfr __at (0xfd) OFF_P0DIR;
 
@@ -69,17 +70,25 @@ static uint8_t off_released;
 static uint8_t off_enabled = 1;
 
 /* Key 是底板的按键输入，空闲时被上拉到电池电压（满电 4.2 V），而这里只有
-   3.3 V。所以平时必须把 P0.2 放成高阻，让按键自己决定电平；驱动高电平会
-   和电池电压互相顶，芯片既认不出按键，MCU 还被倒灌。 */
-static void off_release(void)
+   3.3 V。P0.2 只要参与这个电平就没好事：驱动高会和电池顶在一起，内部上拉
+   也会把 Key 压在 3.3 V 附近，芯片就认不出"松开"，于是开不了机。所以平时
+   必须放成真三态（P0INP 置位），一点都不碰 Key。 */
+static void off_pin_idle(void)
 {
     OFF_P0 |= 0x04;                 /* 锁存先回高，切方向时不产生下降沿 */
-    OFF_P0DIR &= (uint8_t)~0x04;    /* 输入：把手柄交回按键 */
+    OFF_P0DIR &= (uint8_t)~0x04;
+    OFF_P0INP |= 0x04;              /* 三态：无上拉、无下拉 */
+}
+
+static void off_release(void)
+{
+    off_pin_idle();
 }
 
 /* 模拟一次按下。先切输出、后清锁存，只产生一个下降沿，没有毛刺。 */
 static void off_press(void)
 {
+    OFF_P0INP &= (uint8_t)~0x04;    /* 回推挽，才能主动拉低 */
     OFF_P0DIR |= 0x04;
     OFF_P0 &= (uint8_t)~0x04;
 }
@@ -95,7 +104,7 @@ static void off_init(void)
         return;
     }
     OFF_P0SEL &= (uint8_t)~0x04;
-    off_release();
+    off_pin_idle();
     off_at = uptime_ms() + (uint32_t)IMAGE_AUTO_OFF_S * 1000UL;
 }
 #endif
@@ -190,6 +199,10 @@ static uint8_t led_stage(void)
 
 void main(void)
 {
+#ifdef IMAGE_AUTO_OFF
+    /* 最早把 Key 放成三态：开机后到 off_init() 之间也不能挂在上拉上。 */
+    off_pin_idle();
+#endif
 #ifdef IMAGE_ENABLE_OTA
     ota_trial_feed();
 #endif
