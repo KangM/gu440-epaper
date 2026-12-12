@@ -65,6 +65,8 @@ def describe(name):
 
 def rom_span(path):
     """返回 (代码结束地址, 空闲字节)；解析失败返回 (0, 0)。"""
+    if path.suffix.lower() != ".hex":
+        return 0, 0                  # 裸 .bin 没有地址信息，不算 ROM 余量
     end = 0
     try:
         text = path.read_text(encoding="ascii", errors="replace")
@@ -73,12 +75,17 @@ def rom_span(path):
     base = 0
     for line in text.splitlines():
         line = line.strip()
-        if len(line) < 11 or not line.startswith(":") or int(line[7:9], 16) != 0:
+        if len(line) < 11 or not line.startswith(":"):
             continue
-        count = int(line[1:3], 16)
-        address = base + int(line[3:7], 16)
-        if count and address < APP_LIMIT:
-            end = max(end, address + count)
+        try:
+            kind = int(line[7:9], 16)
+            count = int(line[1:3], 16)
+            address = base + int(line[3:7], 16)
+        except ValueError:
+            continue                 # 畸形行不该让整个菜单崩掉
+        if kind or not count or address >= APP_LIMIT:
+            continue
+        end = max(end, address + count)
     return end, (APP_LIMIT - end if end else 0)
 
 
@@ -91,6 +98,8 @@ def collect():
         for path in sorted(folder.iterdir()):
             if path.suffix.lower() not in (".hex", ".bin"):
                 continue
+            if "c3-bridge" in path.name.lower():
+                continue             # ESP32-C3 桥接固件，不是 CC2510 镜像
             if path.name in seen:
                 continue
             seen.add(path.name)
