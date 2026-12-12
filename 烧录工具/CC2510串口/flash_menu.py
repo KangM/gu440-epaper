@@ -38,7 +38,7 @@ RULES = [
     ("lowpower-fd", "低功耗 + FD 唤醒"),
     ("lowpower-800", "低功耗，睡眠周期 0.8 s"),
     ("lowpower-1600", "低功耗，睡眠周期 1.6 s"),
-    ("lowpower-5000", "低功耗 + NFC + 灯光 + 100 s 自动关机"),
+    ("lowpower-5000", "灯光版 + 100 s 自动关机"),
     ("nfc-bench", "NFC 台架测试"),
     ("selftest", "自检固件"),
     ("capture", "抓包 / 诊断"),
