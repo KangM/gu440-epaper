@@ -21,6 +21,8 @@ concurrency:
 #   标签（决定产出文件名 gu440-<label>.hex）| 变体的 build 目录 | make 参数
 # build 目录由 Makefile 里的 NFC/LOWPOWER/SLEEP_MS/FD_WAKE/RF_CAPTURE/OTA 拼出，
 # 这里写死是为了在产物缺失时能直接报出是哪个目录不对。
+# lowpower-fd 显式 AUTO_OFF_S=0：场强唤醒本身就很吃 ROM，0x57f0 里塞不下关机
+# 状态机；出货用的 lowpower-5000 / lowpower-off10 都带着它。
 env:
   CC2510_VARIANTS: |
     radio|build|
@@ -29,7 +31,7 @@ env:
     lowpower-1600|build-nfc-lowpower-1600ms|NFC=1 LOWPOWER=1 SLEEP_MS=1600
     lowpower-5000|build-nfc-lowpower-5000ms|NFC=1 LOWPOWER=1
     lowpower-off10|build-nfc-lowpower-5000ms-off10s|NFC=1 LOWPOWER=1 AUTO_OFF_S=10
-    lowpower-fd|build-nfc-lowpower-5000ms-fd|NFC=1 LOWPOWER=1 FD_WAKE=1
+    lowpower-fd|build-nfc-lowpower-5000ms-fd|NFC=1 LOWPOWER=1 FD_WAKE=1 AUTO_OFF_S=0
     capture|build-nfc-capture|NFC=1 RF_CAPTURE=1
     selftest|build-nfc-selftest|NFC=1 TEST=1
     lowpower-ota|build-nfc-lowpower-5000ms-ota|NFC=1 LOWPOWER=1 OTA=1

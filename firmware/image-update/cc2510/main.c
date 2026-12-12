@@ -71,10 +71,8 @@ __sfr __at (0xfd) OFF_P0DIR;
 #define OFF_PULSE_MS 1500UL
 
 static uint32_t off_at;
-static uint32_t off_warn_at;
-static uint32_t off_pulse_at;
+static uint32_t off_step_at;    /* 当前这一段是什么时候开始的 */
 static uint8_t off_state;
-static uint8_t off_enabled = 1;
 
 /* Key 是底板的按键输入，空闲时被上拉到电池电压（满电 4.2 V），而这里只有
    3.3 V。P0.2 只要参与这个电平就没好事：驱动高会和电池顶在一起，内部上拉
@@ -85,11 +83,6 @@ static void off_pin_idle(void)
     OFF_P0 |= 0x04;                 /* 锁存先回高，切方向时不产生下降沿 */
     OFF_P0DIR &= (uint8_t)~0x04;
     OFF_P0INP |= 0x04;              /* 三态：无上拉、无下拉 */
-}
-
-static void off_release(void)
-{
-    off_pin_idle();
 }
 
 /* 模拟一次按下。Key 是低有效，中间隔了一颗 NMOS 低边开关，所以这里是
@@ -105,10 +98,6 @@ static void off_press(void)
 
 static void off_init(void)
 {
-    if (IMAGE_AUTO_OFF_S == 0) {
-        off_enabled = 0;             /* 0 表示不启用，灯与主循环照常跑 */
-        return;
-    }
     OFF_P0SEL &= (uint8_t)~0x04;
     off_pin_idle();
     off_at = uptime_ms() + (uint32_t)IMAGE_AUTO_OFF_S * 1000UL;
@@ -282,14 +271,14 @@ void main(void)
         if (off_state) {
             now = uptime_ms();
             if (off_state == 1) {
-                if ((uint32_t)(now - off_warn_at) >= OFF_WARN_MS) {
+                if ((uint32_t)(now - off_step_at) >= OFF_WARN_MS) {
                     off_press();        /* 白光已经亮够 1 s，给 Key 高电平 */
-                    off_pulse_at = now;
+                    off_step_at = now;
                     off_state = 2;
                 }
             } else if (off_state == 2 &&
-                       (uint32_t)(now - off_pulse_at) >= OFF_PULSE_MS) {
-                off_release();          /* 脉冲收回，不能一直压着 Key */
+                       (uint32_t)(now - off_step_at) >= OFF_PULSE_MS) {
+                off_pin_idle();         /* 脉冲收回，不能一直压着 Key */
                 off_state = 3;
             }
 #ifdef IMAGE_ENABLE_LED
@@ -337,13 +326,13 @@ void main(void)
 #ifdef IMAGE_AUTO_OFF
         /* 到点先把白光点亮，1 s 之后才真正去动 Key。传输和刷屏进行中先不动，
            避免把一次刷新切在半路。 */
-        if (off_enabled && !off_state && now >= off_at &&
+        if (!off_state && now >= off_at &&
             !image_receiving() && !image_refresh_pending()) {
             radio_stop();
 #ifdef IMAGE_ENABLE_LED
             led_hold_on();          /* 白光稳定常亮：断电前的 1 s 预告 */
 #endif
-            off_warn_at = now;
+            off_step_at = now;
             off_state = 1;
         }
 #endif
