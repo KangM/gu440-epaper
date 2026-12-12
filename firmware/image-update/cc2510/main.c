@@ -85,12 +85,15 @@ static void off_release(void)
     off_pin_idle();
 }
 
-/* 模拟一次按下。先切输出、后清锁存，只产生一个下降沿，没有毛刺。 */
+/* 模拟一次按下。Key 是低有效，中间隔了一颗 NMOS 低边开关，所以这里是
+   P0.2 输出高 -> MOS 导通 -> Key 被拉到地。反过来接二极管不行：二极管
+   只认电位，分不出"MCU 主动拉低"和"MCU 没电时对地"，断电那一下照样会把
+   Key 钳住，开机就永远不成立。 */
 static void off_press(void)
 {
-    OFF_P0INP &= (uint8_t)~0x04;    /* 回推挽，才能主动拉低 */
-    OFF_P0DIR |= 0x04;
-    OFF_P0 &= (uint8_t)~0x04;
+    OFF_P0INP &= (uint8_t)~0x04;    /* 回推挽，才能驱动 MOS 栅极 */
+    OFF_P0 |= 0x04;                 /* 锁存高 */
+    OFF_P0DIR |= 0x04;              /* 输出高：MOS 导通，Key 落地 */
 }
 
 /* 按住多久算一次短按。人手指一般 100~300 ms；再长可能落进芯片的长按逻辑
