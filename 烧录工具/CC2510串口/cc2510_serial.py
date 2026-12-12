@@ -140,17 +140,31 @@ class Programmer:
         self.expect(b"DONE 32768")
         return bytes(contents)
 
-    def stage(self, image, start, length):
+    def image_window(self, start, length):
+        """Ask the bridge to take only [start, start+length). A bridge that still
+        runs the old whole-chip protocol answers "IMAGE 32768"; fall back to that
+        instead of failing halfway with a mismatched hash."""
         self.port.write(f"P {start:04x} {length:04x}\n".encode())
-        self.expect(f"IMAGE {start:04x} {length:04x}".encode())
+        while True:
+            line = self.line()
+            if line == f"IMAGE {start:04x} {length:04x}".encode():
+                return start, length
+            if line == b"IMAGE 32768":
+                return 0, FLASH_SIZE
+            if line != b"USB CC2510 READY":
+                raise RuntimeError(line.decode("ascii", "replace"))
+
+    def stage(self, image, start, length):
+        start, length = self.image_window(start, length)
         self.port.write(hashlib.sha256(image[start:start + length]).digest())
         for offset in range(0, length, BLOCK_SIZE):
             self.port.write(image[start + offset:start + offset + BLOCK_SIZE])
             self.expect(f"STAGED {offset:04x}".encode())
         self.expect(b"IMAGE VERIFIED")
+        return length
 
     def write(self, image, start, length):
-        self.stage(image, start, length)
+        length = self.stage(image, start, length)
         self.port.write(b"C")
         expected = f"DONE VERIFIED {length}"
         deadline = time.monotonic() + 180
