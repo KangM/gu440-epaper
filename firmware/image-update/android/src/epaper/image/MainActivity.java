@@ -22,6 +22,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -65,6 +66,7 @@ public final class MainActivity extends Activity {
     private boolean destroyed;
 
     private Button pick;
+    private Button template;
     private Button edit;
     private Button read;
     private Button write;
@@ -185,6 +187,8 @@ public final class MainActivity extends Activity {
         rowButton(actions, read, 10);
         addSpaced(content, actions, 4);
 
+        template = button("文字模板", false);
+        addSpaced(content, template, 8);
         edit = button("编辑裁切和颜色", false);
         addSpaced(content, edit, 8);
         write = button("写入价签", true);
@@ -199,6 +203,7 @@ public final class MainActivity extends Activity {
         addSpaced(content, cancel, 8);
 
         pick.setOnClickListener(view -> pickImage());
+        template.setOnClickListener(view -> showTemplateChooser());
         edit.setOnClickListener(view -> {
             if (editorSource != null) {
                 openEditor(editorSource, framing);
@@ -279,6 +284,7 @@ public final class MainActivity extends Activity {
     private void setControls() {
         boolean ready = !filePending && current == null;
         pick.setEnabled(ready);
+        template.setEnabled(ready);
         edit.setEnabled(ready && displayed != null);
         edit.setVisibility(displayed == null ? View.GONE : View.VISIBLE);
         read.setEnabled(ready && adapter != null);
@@ -305,6 +311,89 @@ public final class MainActivity extends Activity {
         editorSource = null;
         framing = null;
         setControls();
+    }
+
+    private void showTemplateChooser() {
+        PanelTemplate.Kind[] kinds = PanelTemplate.Kind.values();
+        String[] labels = new String[kinds.length];
+        for (int i = 0; i < kinds.length; ++i) {
+            labels[i] = kinds[i].label;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("文字模板")
+                .setItems(labels, (dialog, which) -> showTemplateEditor(kinds[which]))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showTemplateEditor(PanelTemplate.Kind kind) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(20), dp(10), dp(20), 0);
+
+        EditText title = field(hintTitle(kind));
+        EditText body = field(hintBody(kind));
+        body.setMinLines(3);
+        body.setGravity(Gravity.TOP | Gravity.START);
+        EditText note = field("底部小字（可留空）");
+        panel.addView(title, match());
+        addSpaced(panel, body, 8);
+        addSpaced(panel, note, 8);
+
+        new AlertDialog.Builder(this)
+                .setTitle(kind.label)
+                .setView(panel)
+                .setPositiveButton("生成预览", (dialog, which) -> {
+                    String head = title.getText().toString();
+                    String text = body.getText().toString();
+                    String foot = note.getText().toString();
+                    status.setText("正在排版…");
+                    worker.execute(() -> {
+                        byte[] data = PanelTemplate.render(kind, head, text, foot);
+                        main.post(() -> {
+                            if (destroyed) {
+                                return;
+                            }
+                            display(data);
+                            status.setText("模板已生成，可以写入价签。");
+                        });
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static String hintTitle(PanelTemplate.Kind kind) {
+        switch (kind) {
+            case NUMBER:
+                return "顶部小字（可留空）";
+            case BOARD:
+                return "红条里的标题";
+            default:
+                return "标题";
+        }
+    }
+
+    private static String hintBody(PanelTemplate.Kind kind) {
+        switch (kind) {
+            case LIST:
+                return "每行一条，已完成用 [x] 开头";
+            case NUMBER:
+                return "第一行放大，其余行做小字说明";
+            case BOARD:
+                return "第一行是状态大字，其余行做说明";
+            default:
+                return "正文，可换行";
+        }
+    }
+
+    private EditText field(String hint) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setTextSize(15);
+        input.setTextColor(INK);
+        input.setHintTextColor(MUTED);
+        return input;
     }
 
     private void pickImage() {

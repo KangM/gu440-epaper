@@ -352,6 +352,10 @@ void main(void)
             radio_stop();
             image_refresh_complete(panel_refresh_image());
             uptime_resume();
+#ifdef IMAGE_AUTO_OFF
+            /* 每刷完一张图都重新计时：连写几张时不该中途被关机。 */
+            off_at = uptime_ms() + (uint32_t)IMAGE_AUTO_OFF_S * 1000UL;
+#endif
 #ifdef IMAGE_LOWPOWER
             now = uptime_ms();
             listen_at = now;
