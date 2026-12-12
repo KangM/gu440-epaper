@@ -63,7 +63,9 @@ __sfr __at (0xfd) OFF_P0DIR;
 #endif
 
 static uint32_t off_at;
+static uint32_t off_press_at;
 static uint8_t off_done;
+static uint8_t off_released;
 static uint8_t off_enabled = 1;
 
 /* Key 是底板的按键输入，空闲时被上拉到电池电压（满电 4.2 V），而这里只有
@@ -81,6 +83,10 @@ static void off_press(void)
     OFF_P0DIR |= 0x04;
     OFF_P0 &= (uint8_t)~0x04;
 }
+
+/* 按住多久算一次短按。人手指一般 100~300 ms；再长可能落进芯片的长按逻辑
+   （长按往往是强制关机或干脆不响应），所以取一手干净的短按。 */
+#define OFF_PRESS_MS 500UL
 
 static void off_init(void)
 {
@@ -252,11 +258,17 @@ void main(void)
         uint32_t now;
 
 #ifdef IMAGE_AUTO_OFF
-        /* 关机脚已经交给底板，但 MCU 还活着：白光改成稳定常亮，主循环只守着
-           这一帧。底板 2 s 后切电，灯才会灭 —— 所以"灭"就是断电的证据。 */
+        /* 已经交过一次短按：灯保持常亮，主循环只守这一帧。若底板认了这次
+           按键，3.3 V 会被放掉、灯灭；若灯还亮着，说明这次短按没被接受。 */
         if (off_done) {
+            now = uptime_ms();
+            if (!off_released &&
+                (uint32_t)(now - off_press_at) >= OFF_PRESS_MS) {
+                off_release();
+                off_released = 1;
+            }
 #ifdef IMAGE_ENABLE_LED
-            led_poll(uptime_ms(), 0);
+            led_poll(now, 0);
 #endif
             continue;
         }
@@ -307,7 +319,8 @@ void main(void)
 #ifdef IMAGE_ENABLE_LED
             led_hold_on();          /* 先切成常亮，再拉低：灯灭即断电 */
 #endif
-            off_press();            /* 按住 Key：等底板放掉 3.3 V */
+            off_press();            /* 短按一次 KEY */
+            off_press_at = now;
             off_done = 1;
         }
 #endif
