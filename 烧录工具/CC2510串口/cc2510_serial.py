@@ -16,6 +16,7 @@ BLOCK_SIZE = 256
 def load_hex(path, image):
     base, ended = 0, False
     written = bytearray(FLASH_SIZE)
+    low, high = FLASH_SIZE, 0
     for number, text in enumerate(path.read_text(encoding="ascii").splitlines(), 1):
         text = text.strip()
         if not text:
@@ -35,6 +36,7 @@ def load_hex(path, image):
                 raise ValueError(f"Conflicting bytes at Intel HEX line {number}.")
             image[start:end] = data
             written[start:end] = b"\x01" * count
+            low, high = min(low, start), max(high, end)
         elif kind == 1 and address == 0 and count == 0:
             ended = True
         elif kind in (2, 4) and address == 0 and count == 2:
@@ -43,22 +45,28 @@ def load_hex(path, image):
             raise ValueError(f"Unexpected Intel HEX record at line {number}.")
     if not ended:
         raise ValueError("Intel HEX end-of-file record is missing.")
+    return low, high
 
 
 def load_image(path):
+    """Returns (image, start, length): only the programmed window is sent, so a
+    24 KiB image does not pay for the blank 8 KiB tail of the 32 KiB Flash."""
     image = bytearray(b"\xff" * FLASH_SIZE)
     if path.suffix.lower() == ".hex":
-        load_hex(path, image)
+        low, high = load_hex(path, image)
     elif path.suffix.lower() == ".bin":
         raw = path.read_bytes()
         if len(raw) > FLASH_SIZE:
             raise ValueError("The binary exceeds 32 KiB.")
         image[:len(raw)] = raw
+        low, high = 0, len(raw)
     else:
         raise ValueError("Choose a raw .bin or Intel HEX .hex image.")
     if all(value == 0xff for value in image):
         raise ValueError("The Flash image contains no program bytes.")
-    return bytes(image)
+    start = low & ~0xFF
+    end = min((high + 0xFF) & ~0xFF, FLASH_SIZE)
+    return bytes(image), start, end - start
 
 
 class Programmer:
@@ -132,23 +140,24 @@ class Programmer:
         self.expect(b"DONE 32768")
         return bytes(contents)
 
-    def stage(self, image):
-        self.port.write(b"P")
-        self.expect(b"IMAGE 32768")
-        self.port.write(hashlib.sha256(image).digest())
-        for offset in range(0, FLASH_SIZE, BLOCK_SIZE):
-            self.port.write(image[offset:offset + BLOCK_SIZE])
+    def stage(self, image, start, length):
+        self.port.write(f"P {start:04x} {length:04x}\n".encode())
+        self.expect(f"IMAGE {start:04x} {length:04x}".encode())
+        self.port.write(hashlib.sha256(image[start:start + length]).digest())
+        for offset in range(0, length, BLOCK_SIZE):
+            self.port.write(image[start + offset:start + offset + BLOCK_SIZE])
             self.expect(f"STAGED {offset:04x}".encode())
         self.expect(b"IMAGE VERIFIED")
 
-    def write(self, image):
-        self.stage(image)
+    def write(self, image, start, length):
+        self.stage(image, start, length)
         self.port.write(b"C")
+        expected = f"DONE VERIFIED {length}"
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             line = self.line(75).decode("ascii", "replace")
             print(line, flush=True)
-            if line == "DONE VERIFIED 32768":
+            if line == expected:
                 return
             if line.startswith("ERROR "):
                 raise RuntimeError("Programming stopped before successful verification.")
@@ -174,7 +183,7 @@ def main():
 
     if args.command == "write" and not args.erase_target:
         parser.error("write requires --erase-target")
-    image = load_image(args.image) if args.command == "write" else None
+    image, start, length = load_image(args.image) if args.command == "write" else (None, 0, 0)
     if args.command == "read" and args.output.exists():
         raise FileExistsError(f"Output already exists: {args.output}")
 
@@ -192,8 +201,9 @@ def main():
                 output.write(contents)
             print(f"{len(contents)} bytes, SHA-256 {hashlib.sha256(contents).hexdigest()}")
         elif args.command == "write":
-            print(f"Staging 32 KiB, SHA-256 {hashlib.sha256(image).hexdigest()}", flush=True)
-            programmer.write(image)
+            print(f"Staging {length} B @ {start:04x}, "
+                  f"SHA-256 {hashlib.sha256(image[start:start + length]).hexdigest()}", flush=True)
+            programmer.write(image, start, length)
     finally:
         try:
             programmer.leave()

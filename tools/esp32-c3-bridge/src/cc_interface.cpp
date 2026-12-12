@@ -312,6 +312,15 @@ uint16_t CC_interface::send_cc_cmd(uint8_t cmd)
   return (cc_receive_byte() << 8) + cc_receive_byte();
 }
 
+/* CC2510 debug clock (DCLK) is specified up to 10 MHz, and every byte of a
+   flash read/verify costs two of them (command out, data in). The original
+   4/5/3 us phases ran DCLK at ~80 kHz, which is why a 32 KiB image took nearly
+   two minutes. 1 us per phase still leaves an order of magnitude of margin over
+   the chip's limit; only the host-side wiring sets the real ceiling. */
+static constexpr uint8_t ddSetupUs = 1;
+static constexpr uint8_t ddHighUs = 1;
+static constexpr uint8_t ddLowUs = 1;
+
 void CC_interface::cc_send_byte(uint8_t in_byte)
 {
   if (dd_direction == 1)
@@ -327,12 +336,12 @@ void CC_interface::cc_send_byte(uint8_t in_byte)
     else
       digitalWrite(_DD_PIN, LOW);
 
-    delayMicroseconds(4);
+    delayMicroseconds(ddSetupUs);
     digitalWrite(_CC_PIN, HIGH);
     in_byte <<= 1;
-    delayMicroseconds(5);
+    delayMicroseconds(ddHighUs);
     digitalWrite(_CC_PIN, LOW);
-    delayMicroseconds(3);
+    delayMicroseconds(ddLowUs);
   }
 }
 
@@ -348,12 +357,12 @@ uint8_t CC_interface::cc_receive_byte()
   for (int i = 8; i; i--)
   {
     digitalWrite(_CC_PIN, HIGH);
-    delayMicroseconds(5);
+    delayMicroseconds(ddHighUs);
     out_byte <<= 1;
     if (digitalRead(_DD_PIN))
       out_byte |= 0x01;
     digitalWrite(_CC_PIN, LOW);
-    delayMicroseconds(5);
+    delayMicroseconds(ddLowUs);
   }
   return out_byte;
 }

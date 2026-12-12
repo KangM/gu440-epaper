@@ -3,6 +3,8 @@
 
 #include "cc_interface.h"
 #include "pins.h"
+#include <cstdlib>
+#include <cstring>
 #include <mbedtls/sha256.h>
 #include <memory>
 
@@ -198,7 +200,7 @@ bool allErased(const uint8_t* data, uint16_t size)
   return true;
 }
 
-bool eraseVerified(uint16_t expectedId)
+bool eraseVerified(uint16_t expectedId, uint16_t start, uint16_t len)
 {
   constexpr uint8_t eraseDone = 0x80;
   constexpr uint8_t oscillatorStable = 0x02;
@@ -258,16 +260,18 @@ bool eraseVerified(uint16_t expectedId)
   if (!unlocked)
     return false;
 
+  // Blank check only the window that is about to be written: the rest of the
+  // Flash keeps whatever the previous firmware left there and is never read
+  // back, so checking it only costs time.
   uint8_t blank[readBlockSize];
-  for (uint16_t offset = 0; offset < flashSize; offset += readBlockSize)
+  for (uint32_t offset = start; offset < (uint32_t)start + len; offset += readBlockSize)
   {
-    cc.read_code_memory(offset, readBlockSize, blank);
+    cc.read_code_memory((uint16_t)offset, readBlockSize, blank);
     if (!allErased(blank, readBlockSize))
     {
-      Serial.printf("BLANK CHECK FAILED IN BLOCK %04x\n", offset);
+      Serial.printf("BLANK CHECK FAILED IN BLOCK %04x\n", (uint16_t)offset);
       return false;
     }
-    delay(1);
   }
   return cc.send_cc_cmd(0x68) == expectedId;
 }
@@ -287,32 +291,33 @@ bool prepareFlashTiming()
   cc.opcode(0x75, 0xab, 0x11);
   return cc.opcode(0xe5, 0xab) == 0x11;
 }
-bool programVerified(uint8_t* image, uint16_t expectedId)
+bool programVerified(uint8_t* image, uint16_t expectedId, uint16_t start, uint16_t len)
 {
   if (!prepareFlashTiming())
   {
     Serial.println("ERROR flash timing setup failed after erase");
     return false;
   }
-  for (uint16_t offset = 0; offset < flashSize; offset += writeBlockSize)
+  const uint32_t end = (uint32_t)start + len;
+  for (uint32_t offset = start; offset < end; offset += writeBlockSize)
   {
+    // Blank stretch stays blank: skipping it is what keeps the write phase
+    // proportional to the image rather than to the whole 32 KiB.
     if (!allErased(image + offset, writeBlockSize) &&
-        cc.write_code_memory(offset, image + offset, writeBlockSize) != 0)
+        cc.write_code_memory((uint16_t)offset, image + offset, writeBlockSize) != 0)
     {
-      Serial.printf("ERROR write failed at %04x\n", offset);
+      Serial.printf("ERROR write failed at %04x\n", (uint16_t)offset);
       return false;
     }
-    delay(1);
   }
   Serial.println("VERIFYING");
-  for (uint16_t offset = 0; offset < flashSize; offset += readBlockSize)
+  for (uint32_t offset = start; offset < end; offset += readBlockSize)
   {
-    if (cc.verify_code_memory(offset, image + offset, readBlockSize) != 0)
+    if (cc.verify_code_memory((uint16_t)offset, image + offset, readBlockSize) != 0)
     {
-      Serial.printf("ERROR readback differs at block %04x\n", offset);
+      Serial.printf("ERROR readback differs at block %04x\n", (uint16_t)offset);
       return false;
     }
-    delay(1);
   }
   if (cc.send_cc_cmd(0x68) != expectedId || (targetStatus() & (haltedBit | lockBit)) != haltedBit)
   {
@@ -322,19 +327,50 @@ bool programVerified(uint8_t* image, uint16_t expectedId)
   return true;
 }
 
-bool receiveImage(uint8_t* image)
+bool receiveImage(uint8_t* image, uint16_t len)
 {
-  for (uint16_t offset = 0; offset < flashSize; offset += readBlockSize)
+  for (uint32_t offset = 0; offset < len; offset += readBlockSize)
   {
     if (Serial.readBytes(image + offset, readBlockSize) != readBlockSize)
       return false;
-    Serial.printf("STAGED %04x\n", offset);
+    Serial.printf("STAGED %04x\n", (uint16_t)offset);
   }
   return true;
 }
 
+/* The host names the window it actually filled in: an Intel HEX image starts at
+   0x0000 but ends before 0x6000, and touching the untouched tail is pure cost.
+   Older hosts send a bare 'P' and keep the whole-chip behaviour. */
+struct ImageRange
+{
+  uint16_t start;
+  uint16_t len;
+};
+
+ImageRange readImageRange()
+{
+  ImageRange range = {0, flashSize};
+  Serial.setTimeout(200);
+  String line = Serial.readStringUntil('\n');
+  Serial.setTimeout(12000);
+  line.trim();
+  const int split = line.indexOf(' ');
+  if (split <= 0)
+    return range;
+  const long start = strtol(line.substring(0, split).c_str(), nullptr, 16);
+  const long len = strtol(line.substring(split + 1).c_str(), nullptr, 16);
+  if (start < 0 || len <= 0 || start + len > flashSize)
+    return range;
+  range.start = (uint16_t)start & ~(readBlockSize - 1);
+  range.len = (uint16_t)((len + readBlockSize - 1) & ~(readBlockSize - 1));
+  if ((uint32_t)range.start + range.len > flashSize)
+    range.len = flashSize - range.start;
+  return range;
+}
+
 void writeTarget()
 {
+  const ImageRange range = readImageRange();
   std::unique_ptr<uint8_t[]> image(new (std::nothrow) uint8_t[flashSize]);
   if (!image)
   {
@@ -344,12 +380,13 @@ void writeTarget()
   uint8_t expectedHash[32];
   uint8_t imageHash[32];
   Serial.setTimeout(12000);
-  Serial.println("IMAGE 32768");
+  memset(image.get(), 0xff, flashSize);
+  Serial.printf("IMAGE %04x %04x\n", range.start, range.len);
   if (Serial.readBytes(expectedHash, sizeof(expectedHash)) != sizeof(expectedHash) ||
-      !receiveImage(image.get()) ||
-      mbedtls_sha256_ret(image.get(), flashSize, imageHash, 0) != 0 ||
+      !receiveImage(image.get() + range.start, range.len) ||
+      mbedtls_sha256_ret(image.get() + range.start, range.len, imageHash, 0) != 0 ||
       memcmp(imageHash, expectedHash, sizeof(imageHash)) != 0 ||
-      allErased(image.get(), flashSize))
+      allErased(image.get() + range.start, range.len))
   {
     Serial.println("ERROR invalid or incomplete image");
     return;
@@ -373,16 +410,16 @@ void writeTarget()
   }
 
   Serial.println("ERASING");
-  if (!eraseVerified(id))
+  if (!eraseVerified(id, range.start, range.len))
   {
     cc.reset_cc();
     Serial.println("ERROR erase or blank check failed");
     return;
   }
   Serial.println("PROGRAMMING");
-  const bool programmed = programVerified(image.get(), id);
+  const bool programmed = programVerified(image.get(), id, range.start, range.len);
   cc.reset_cc();
   if (programmed)
-    Serial.println("DONE VERIFIED 32768");
+    Serial.printf("DONE VERIFIED %u\n", range.len);
 }
 }
