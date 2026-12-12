@@ -85,7 +85,8 @@ def rom_span(path):
             continue                 # 畸形行不该让整个菜单崩掉
         if kind or not count or address >= APP_LIMIT:
             continue
-        end = max(end, address + count)
+        # 一条记录可能跨过 0x5FF0 边界，截到上限，免得算出负数余量。
+        end = max(end, min(address + count, APP_LIMIT))
     return end, (APP_LIMIT - end if end else 0)
 
 
@@ -115,7 +116,9 @@ def free_text(path):
     end, free = rom_span(path)
     if not end:
         return "-"
-    return "满" if free < 128 else f"剩 {free} B"
+    if free <= 0:
+        return "已满"
+    return f"剩 {free} B" if free >= 128 else f"{free} B 紧"
 
 
 def listing(items):
