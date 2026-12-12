@@ -64,11 +64,12 @@ __sbit __at (0x82) OFF_PIN;
 
 static uint32_t off_at;
 static uint8_t off_done;
+static uint8_t off_enabled = 1;
 
 static void off_init(void)
 {
     if (IMAGE_AUTO_OFF_S == 0) {
-        off_done = 1;                /* 0 表示不启用 */
+        off_enabled = 0;             /* 0 表示不启用，灯与主循环照常跑 */
         return;
     }
     OFF_P0SEL &= (uint8_t)~0x04;
@@ -235,6 +236,16 @@ void main(void)
     for (;;) {
         uint32_t now;
 
+#ifdef IMAGE_AUTO_OFF
+        /* 关机脚已经交给底板：灯全灭、射频收摊，之后主循环只睡不干活。
+           底板在 2 s 内切电则整板电流归零；如果灯黑了电流还在，剩下的
+           读数就只可能是外部器件（面板/闪存/NFC）的静态漏电。 */
+        if (off_done) {
+            lowpower_sleep();
+            continue;
+        }
+#endif
+
 #ifdef IMAGE_ENABLE_LED
         /* Colour ring, receive-window counter and breathing envelope. While the
            tag is busy the ring gives way to a solid stage colour, because the
@@ -274,8 +285,12 @@ void main(void)
         /* 到点后拉低并一直保持：底板要看到连续 2 s 低电平才切 3.3 V，断电后
            MCU 跟着一起停，所以这里不需要再收回。传输和刷屏进行中先不动，
            避免把一次刷新切在半路。 */
-        if (!off_done && now >= off_at &&
+        if (off_enabled && !off_done && now >= off_at &&
             !image_receiving() && !image_refresh_pending()) {
+            radio_stop();
+#ifdef IMAGE_ENABLE_LED
+            led_all_off();          /* 拉低前先熄灯：黑 → 断电的顺序可分辨 */
+#endif
             OFF_PIN = 0;
             off_done = 1;
         }

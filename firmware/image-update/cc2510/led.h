@@ -12,6 +12,10 @@
    PWM is generated synchronously on free-running Timer 1: led_poll() emits one
    2.5 ms frame per call and must therefore be called from the main loop. */
 void led_init(void);
+/* Latched all-off: pins driven low, boost disabled, led_poll() becomes a no-op.
+   Used when the auto-off pin has been handed to the base board, so "lights
+   dark" can only mean the rail really went away. */
+void led_all_off(void);
 void led_boot_animation(void);
 void led_poll(uint32_t now, uint8_t stage);
 void led_settings_changed(void);

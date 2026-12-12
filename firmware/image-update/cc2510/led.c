@@ -165,6 +165,19 @@ static void frame(void)
     }
 }
 
+/* Set once the auto-off pin has been pulled low. Breathing passes through a
+   near-black notch every cycle, so without a latch "dark" would be ambiguous
+   when watching the board by eye. */
+static uint8_t hard_off;
+
+void led_all_off(void)
+{
+    hard_off = 1;
+    rgb_off();
+    LED_WHITE = 0;
+    LED_BOOST = 0;
+}
+
 void led_init(void)
 {
     LED_WHITE = 0;
@@ -265,6 +278,10 @@ uint8_t led_breathing(void)
    perfectly steady. */
 void led_poll(uint32_t now, uint8_t stage)
 {
+    if (hard_off) {
+        return;             /* pins already released by led_all_off() */
+    }
+
     if (!(light.flags & IMG_LIGHT_ON)) {
         rgb_off();
         LED_BOOST = 0;
