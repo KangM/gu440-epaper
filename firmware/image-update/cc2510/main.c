@@ -54,9 +54,9 @@ static uint32_t listen_at;
    NFC 的总线，P1.0 管闪存与 NFC 供电，P1.1 是 FD 采样输入，P1.2~P1.7 归
    面板与闪存，P2.0 是面板复位，P2.1/P2.2 是白灯与升压。
    P0.2 既不做外设（P0SEL 只置了 0x28），也不在任何 P0DIR/P0INP 掩码里。 */
+__sfr __at (0x80) OFF_P0;      /* P0 data: byte access, P0.2 must not be a bit */
 __sfr __at (0xf3) OFF_P0SEL;
 __sfr __at (0xfd) OFF_P0DIR;
-__sbit __at (0x82) OFF_PIN;
 
 #ifndef IMAGE_AUTO_OFF_S
 #define IMAGE_AUTO_OFF_S 100
@@ -66,6 +66,22 @@ static uint32_t off_at;
 static uint8_t off_done;
 static uint8_t off_enabled = 1;
 
+/* Key 是底板的按键输入，空闲时被上拉到电池电压（满电 4.2 V），而这里只有
+   3.3 V。所以平时必须把 P0.2 放成高阻，让按键自己决定电平；驱动高电平会
+   和电池电压互相顶，芯片既认不出按键，MCU 还被倒灌。 */
+static void off_release(void)
+{
+    OFF_P0 |= 0x04;                 /* 锁存先回高，切方向时不产生下降沿 */
+    OFF_P0DIR &= (uint8_t)~0x04;    /* 输入：把手柄交回按键 */
+}
+
+/* 模拟一次按下。先切输出、后清锁存，只产生一个下降沿，没有毛刺。 */
+static void off_press(void)
+{
+    OFF_P0DIR |= 0x04;
+    OFF_P0 &= (uint8_t)~0x04;
+}
+
 static void off_init(void)
 {
     if (IMAGE_AUTO_OFF_S == 0) {
@@ -73,8 +89,7 @@ static void off_init(void)
         return;
     }
     OFF_P0SEL &= (uint8_t)~0x04;
-    OFF_P0DIR |= 0x04;
-    OFF_PIN = 1;                    /* 平时保持高，底板只认持续低电平 */
+    off_release();
     off_at = uptime_ms() + (uint32_t)IMAGE_AUTO_OFF_S * 1000UL;
 }
 #endif
@@ -292,7 +307,7 @@ void main(void)
 #ifdef IMAGE_ENABLE_LED
             led_hold_on();          /* 先切成常亮，再拉低：灯灭即断电 */
 #endif
-            OFF_PIN = 0;
+            off_press();            /* 按住 Key：等底板放掉 3.3 V */
             off_done = 1;
         }
 #endif
